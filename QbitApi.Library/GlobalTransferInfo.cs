@@ -52,10 +52,14 @@ namespace QbitApi.Library
         public int RefreshInterval { get; set; }
 
 
+
+        /// <summary>
+        /// Just incase unidentified data is also included
+        /// </summary>
         [JsonExtensionData]
         public Dictionary<string, JsonElement>? ExtensionData { get; set; }
     }
-
+    [JsonConverter(typeof(JsonStringEnumConverter))]
     public enum ConnectionStatus
     {
         [EnumMember(Value = "connected")]
