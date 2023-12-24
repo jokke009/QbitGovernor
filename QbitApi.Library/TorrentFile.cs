@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace QbitApi.Library
 {
-    public class TorrentContents
+    public class TorrentFile
     {
         [JsonPropertyName("index")]
         [Description("File index")]

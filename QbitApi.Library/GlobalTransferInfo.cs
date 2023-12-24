@@ -50,15 +50,12 @@ namespace QbitApi.Library
         [JsonPropertyName("refresh_interval")]
         [Description("Transfer list refresh interval (milliseconds)")]
         public int RefreshInterval { get; set; }
-
-
-
-        /// <summary>
-        /// Just incase unidentified data is also included
-        /// </summary>
+        // Just incase unidentified data is also included
         [JsonExtensionData]
         public Dictionary<string, JsonElement>? ExtensionData { get; set; }
     }
+
+
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public enum ConnectionStatus
     {

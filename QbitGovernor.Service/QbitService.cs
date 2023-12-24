@@ -1,4 +1,5 @@
 ﻿using QbitApi.Library;
+using QbitApi.Library.Queries;
 using System;
 using System.Net.Http.Json;
 using System.Web;
@@ -77,24 +78,51 @@ namespace QbitGovernor.Service
                 return null;
             }
         }
-        public async Task<List<TorrentInfo?>> GetTorrentList()
+        public async Task<List<TorrentInfo?>> GetTorrentList(TorrentListQuery? input = null)
         {
-            try
+            if (_client.BaseAddress != null)
             {
-                var test = _client.BaseAddress;
-                UriBuilder builder = new UriBuilder(test);
-                builder.Path = "api/v2/torrents/info";
-                var paramValues = HttpUtility.ParseQueryString(string.Empty);
-                paramValues.Add("filter", "downloading");
-                builder.Query = paramValues.ToString();
-                // var response = await _client.GetFromJsonAsync<List<TorrentInfo?>>("api/v2/torrents/info");3
-                var response = await _client.GetFromJsonAsync<List<TorrentInfo?>>(builder.Uri);
-                //var requestUri = QueryHelpers.AddQueryString("something", queryString);
+                try
+                {
+                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
+                    builder.Path = "api/v2/torrents/info";
+                    builder.Query = input?.ToString() ?? "";
+                    var response = await _client.GetFromJsonAsync<List<TorrentInfo?>>(builder.Uri);
 
-                //Uri test = new Uri()
-                return response;
+                    
+
+
+                    return response;
+                }
+                catch (Exception ex)
+                {
+                    return null;
+                }
             }
-            catch (Exception ex)
+            else
+            {
+                return null;
+            }
+        }
+        public async Task<List<TorrentFile?>> GetTorrentContents(TorrentContentsQuery input)
+        {
+            if (_client.BaseAddress != null)
+            {
+                try
+                {
+                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
+                    builder.Path = "api/v2/torrents/files";
+                    builder.Query = input.ToString();
+                    var response = await _client.GetFromJsonAsync<List<TorrentFile?>>(builder.Uri);
+
+                    return response;
+                }
+                catch (Exception ex)
+                {
+                    return null;
+                }
+            }
+            else
             {
                 return null;
             }
