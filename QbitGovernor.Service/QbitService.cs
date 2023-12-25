@@ -1,12 +1,10 @@
 ﻿using QbitApi.Library;
 using QbitApi.Library.Queries;
-using System;
 using System.Net.Http.Json;
-using System.Web;
 
 namespace QbitGovernor.Service
 {
-    public  class QbitService
+    public class QbitService
     {
         private readonly HttpClient _client;
         private string? _cookie;
@@ -52,7 +50,7 @@ namespace QbitGovernor.Service
         {
             try
             {
-                var response = await _client.PostAsync("api/v2/auth/logout",null);
+                var response = await _client.PostAsync("api/v2/auth/logout", null);
 
                 if (!response.IsSuccessStatusCode) return "failed";
 
@@ -89,7 +87,7 @@ namespace QbitGovernor.Service
                     builder.Query = input?.ToString() ?? "";
                     var response = await _client.GetFromJsonAsync<List<TorrentInfo?>>(builder.Uri);
 
-                    
+
 
 
                     return response;
@@ -125,6 +123,31 @@ namespace QbitGovernor.Service
             else
             {
                 return null;
+            }
+        }
+
+        //per torrent, can do do for multiple files at the same time
+        public async Task<string> SetFilePriority(TorrentContentsQuery input)
+        {
+            if (_client.BaseAddress != null)
+            {
+                try
+                {
+                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
+                    builder.Path = "api/v2/torrents/filePrio";
+                    builder.Query = input.ToString();
+                    var response = await _client.PostAsync(
+
+                    return "success";
+                }
+                catch (Exception ex)
+                {
+                    return "failed";
+                }
+            }
+            else
+            {
+                return "failed";
             }
         }
     }
