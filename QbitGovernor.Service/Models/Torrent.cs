@@ -1,16 +1,38 @@
-﻿namespace QbitGovernor.Service.Models
+﻿using QbitApi.Library;
+using System.Collections.Concurrent;
+
+namespace QbitGovernor.Service.Models
 {
     internal class Torrent
     {
 
         // Torrrent contains a list of files
-        public required string Hash { get; init; }
+        public string Hash { get; init; }
+        internal ConcurrentDictionary<int, File> Files { get => _files; set => _files = value; }
 
-        public List<File> Files { get; set; }
+        private ConcurrentDictionary<int, File> _files;
 
-        public Torrent()
+        public Torrent(string hash)
         {
+            Hash = hash;
+            Files = new ConcurrentDictionary<int, File>(); 
+        }
 
+
+        //ToDO / CONSIDER
+        public Torrent(TorrentInfo info) 
+        { 
+        }
+
+        // helper methods
+
+
+        public List<int> GetSkipFileIds()
+        {
+            // var list = this.Files.Select(x => x.Key)
+            var list = this.Files.Values.Where(f => f.Skip).Select(x => x.Id).ToList();
+
+            return list;
         }
 
     }
