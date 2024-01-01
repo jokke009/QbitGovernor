@@ -1,5 +1,7 @@
-﻿using QbitApi.Library;
+﻿using Microsoft.Extensions.Options;
+using QbitApi.Library;
 using QbitApi.Library.Queries;
+using System;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -10,11 +12,16 @@ namespace QbitGovernor.Service
     public class QbitService
     {
         private readonly HttpClient _client;
+        private readonly AppSettings _options;
         private string? _cookie;
 
-        public QbitService(HttpClient client)
+        public QbitService(HttpClient client, IOptions<AppSettings> options)
         {
             _client = client;
+            _options = options.Value;
+
+            Uri uri = new Uri(_options.ServerBaseEndPoint);
+            _client.BaseAddress = uri;
         }
 
         public async Task<bool> Login(string username, string password)
@@ -24,8 +31,8 @@ namespace QbitGovernor.Service
             try
             {
                 var formData = new List<KeyValuePair<string, string>>();
-                formData.Add(new KeyValuePair<string, string>("username", username));
-                formData.Add(new KeyValuePair<string, string>("password", password));
+                formData.Add(new KeyValuePair<string, string>("username", _options.Username));
+                formData.Add(new KeyValuePair<string, string>("password", _options.Password));
                 var content = new FormUrlEncodedContent(formData);
 
 
@@ -174,6 +181,37 @@ namespace QbitGovernor.Service
 
                     UriBuilder builder = new UriBuilder(_client.BaseAddress);
                     builder.Path = "api/v2/torrents/filePrio";
+                    var response = await _client.PostAsync(builder.Uri, content);
+
+                    return "success";
+                }
+                catch (Exception ex)
+                {
+                    return "failed";
+                }
+            }
+            else
+            {
+                return "failed";
+            }
+        }
+        //per torrent, can do do for multiple files at the same time
+        public async Task<string> DeleteTorrents(List<string> hashes, bool deleteFiles = false)
+        {
+            if (_client.BaseAddress != null)
+            {
+                try
+                {
+
+                    string hash = string.Join('|', hashes);
+                    var formData = new List<KeyValuePair<string, string>>();
+                    formData.Add(new KeyValuePair<string, string>("hashes", hash));
+                    formData.Add(new KeyValuePair<string, string>("deleteFiles", deleteFiles ? "true" : "false"));
+                    var content = new FormUrlEncodedContent(formData);
+
+
+                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
+                    builder.Path = "api/v2/torrents/delete";
                     var response = await _client.PostAsync(builder.Uri, content);
 
                     return "success";

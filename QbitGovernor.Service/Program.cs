@@ -12,7 +12,7 @@ builder.Services.AddHttpClient<QbitService>(
     client =>
     {
         // Set the base address of the typed client.
-        client.BaseAddress = new Uri("http://192.168.1.168:8080/");
+        //client.BaseAddress = new Uri("http://192.168.1.168:8080/");
 
         // Add a user-agent default request header.
         client.DefaultRequestHeaders.UserAgent.ParseAdd("dotnet-docs");

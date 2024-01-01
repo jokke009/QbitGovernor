@@ -91,6 +91,8 @@ namespace QbitGovernor.Service
                 
             }
 
+
+
         }
 
         private async Task ProcessTorrent()
@@ -115,9 +117,14 @@ namespace QbitGovernor.Service
             }
         }
 
-        private void UnwantFile()
+        // removes torrents that have been completed
+        private async Task ProcessAutoCleanup()
         {
-
+            TorrentListQuery seedFilter = new TorrentListQuery
+            {
+                Filter = TorrentListFilter.Seeding
+            };
+            var seedingList = await _qbService.GetTorrentList(seedFilter);
         }
 
 
