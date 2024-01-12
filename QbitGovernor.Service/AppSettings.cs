@@ -12,8 +12,12 @@ namespace QbitGovernor.Service
         public string Username { get; set; } = String.Empty;
         public string Password { get; set; } = String.Empty;
 
+        public int minFileSizeFilter { get; set; }
+
         public List<string> extFilters { get; set; } = new List<string>();
 
 
     }
+
+
 }

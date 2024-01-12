@@ -108,6 +108,8 @@ namespace QbitGovernor.Service
                             file.Value.Skip = true;
                         }
                     }
+
+
                     if (torrent.Value.GetSkipFileIds().Count > 0)
                     {
                         _qbService.SetMultipleFilePriorities(torrent.Key, torrent.Value.GetSkipFileIds(), (int)TorrentFile.FilePriority.DoNotDownload);
