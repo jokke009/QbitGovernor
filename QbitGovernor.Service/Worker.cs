@@ -73,6 +73,8 @@ namespace QbitGovernor.Service
             await Task.Delay(2000, stoppingToken);
             var torlist = await _qbService.GetTorrentList();
 
+            if (torlist == null) return;
+                
             _torrents = new ConcurrentDictionary<string, Torrent>(torlist.ToDictionary(tor => tor.Hash, tor=> new Torrent(tor.Hash)));
 
             //populate torrents with their files
