@@ -1,57 +1,67 @@
-﻿using Microsoft.Extensions.Options;
+﻿using System.Net.Http.Json;
 using QbitApi.Library;
 using QbitApi.Library.Queries;
-using System;
-using System.Globalization;
-using System.Net;
-using System.Net.Http.Json;
-using System.Web;
+using QbitGovernor.Service.Settings;
 
 namespace QbitGovernor.Service
 {
     public class QbitService
     {
         private readonly HttpClient _client;
-        private readonly AppSettings _options;
-        private string? _cookie;
+        private readonly ISettingsStore _settings;
+        private readonly ILogger<QbitService> _logger;
 
-        public QbitService(HttpClient client, IOptions<AppSettings> options)
+        public QbitService(HttpClient client, ISettingsStore settings, ILogger<QbitService> logger)
         {
             _client = client;
-            _options = options.Value;
+            _settings = settings;
+            _logger = logger;
+        }
 
-            Uri uri = new Uri(_options.ServerBaseEndPoint);
-            _client.BaseAddress = uri;
+        private Uri BuildUri(string path, string? query = null)
+        {
+            var endpoint = _settings.Current.ServerBaseEndPoint;
+            var baseUri = new Uri(endpoint, UriKind.Absolute);
+            var builder = new UriBuilder(baseUri)
+            {
+                Path = path
+            };
+            if (!string.IsNullOrEmpty(query))
+            {
+                builder.Query = query;
+            }
+            return builder.Uri;
         }
 
         public async Task<bool> Login(string username, string password)
         {
-            _client.DefaultRequestHeaders.Clear();
-
             try
             {
-                var formData = new List<KeyValuePair<string, string>>();
-                formData.Add(new KeyValuePair<string, string>("username", _options.Username));
-                formData.Add(new KeyValuePair<string, string>("password", _options.Password));
+                var formData = new List<KeyValuePair<string, string>>
+                {
+                    new("username", username),
+                    new("password", password)
+                };
                 var content = new FormUrlEncodedContent(formData);
 
-
-                var response = await _client.PostAsync("api/v2/auth/login", content);
+                var response = await _client.PostAsync(BuildUri("api/v2/auth/login"), content);
 
                 if (!response.IsSuccessStatusCode) return false;
 
-
-                IEnumerable<string> cookies = response.Headers.SingleOrDefault(header => header.Key == "Set-Cookie").Value;
-
-                _cookie = response.Headers.GetValues("Set-Cookie").FirstOrDefault();
-
-                _client.DefaultRequestHeaders.Add("Cookie", _cookie);
+                // qBittorrent returns "Ok." on success and "Fails." on bad credentials,
+                // even with a 200 status, so inspect the body too. The SID cookie is
+                // stored automatically by the handler's CookieContainer (UseCookies=true).
+                var body = await response.Content.ReadAsStringAsync();
+                if (!string.IsNullOrEmpty(body) && body.StartsWith("Fails", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
 
                 return true;
-                //var result = JsonSerializer.Deserialize<GlobalTransferInfo>(response);
             }
             catch (Exception ex)
             {
+                _logger.LogWarning(ex, "Login request to qBittorrent failed.");
                 return false;
             }
         }
@@ -60,169 +70,118 @@ namespace QbitGovernor.Service
         {
             try
             {
-                var response = await _client.PostAsync("api/v2/auth/logout", null);
-
-                if (!response.IsSuccessStatusCode) return "failed";
-
-
-                return "success";
+                var response = await _client.PostAsync(BuildUri("api/v2/auth/logout"), null);
+                return response.IsSuccessStatusCode ? "success" : "failed";
             }
             catch (Exception ex)
             {
-                return "failed:" + ex;
+                _logger.LogWarning(ex, "Logout request to qBittorrent failed.");
+                return "failed";
             }
         }
-
 
         public async Task<GlobalTransferInfo?> GetGlobalTransferInfo()
         {
             try
             {
-                var response = await _client.GetFromJsonAsync<GlobalTransferInfo>("api/v2/transfer/info");
-                return response;
+                return await _client.GetFromJsonAsync<GlobalTransferInfo>(BuildUri("api/v2/transfer/info"));
             }
             catch (Exception ex)
             {
-                return null;
-            }
-        }
-        public async Task<List<TorrentInfo?>> GetTorrentList(TorrentListQuery? input = null)
-        {
-            if (_client.BaseAddress != null)
-            {
-                try
-                {
-                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
-                    builder.Path = "api/v2/torrents/info";
-                    builder.Query = input?.ToString() ?? "";
-                    var response = await _client.GetFromJsonAsync<List<TorrentInfo?>>(builder.Uri);
-
-
-
-
-                    return response;
-                }
-                catch (Exception ex)
-                {
-                    return null;
-                }
-            }
-            else
-            {
-                return null;
-            }
-        }
-        public async Task<List<TorrentFile?>> GetTorrentContents(TorrentContentsQuery input)
-        {
-            if (_client.BaseAddress != null)
-            {
-                try
-                {
-                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
-                    builder.Path = "api/v2/torrents/files";
-                    builder.Query = input.ToString();
-                    var response = await _client.GetFromJsonAsync<List<TorrentFile?>>(builder.Uri);
-
-                    return response;
-                }
-                catch (Exception ex)
-                {
-                    return null;
-                }
-            }
-            else
-            {
+                _logger.LogWarning(ex, "GetGlobalTransferInfo failed.");
                 return null;
             }
         }
 
-        //per torrent, can do do for multiple files at the same time
-        public async Task<string> SetFilePriority(string hash, int index)
+        public async Task<List<TorrentInfo?>?> GetTorrentList(TorrentListQuery? input = null)
         {
-            if (_client.BaseAddress != null)
+            try
             {
-                try
-                {
-                    var formData = new List<KeyValuePair<string, string>>();
-                    formData.Add(new KeyValuePair<string, string>("hash", hash));
-                    formData.Add(new KeyValuePair<string, string>("id", index.ToString()));
-                    var content = new FormUrlEncodedContent(formData);
-
-
-                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
-                    builder.Path = "api/v2/torrents/filePrio";
-                    var response = await _client.PostAsync(builder.Uri, content);
-
-                    return "success";
-                }
-                catch (Exception ex)
-                {
-                    return "failed";
-                }
+                var uri = BuildUri("api/v2/torrents/info", input?.ToString());
+                return await _client.GetFromJsonAsync<List<TorrentInfo?>>(uri);
             }
-            else
+            catch (Exception ex)
             {
+                _logger.LogWarning(ex, "GetTorrentList failed.");
+                return null;
+            }
+        }
+
+        public async Task<List<TorrentFile?>?> GetTorrentContents(TorrentContentsQuery input)
+        {
+            try
+            {
+                var uri = BuildUri("api/v2/torrents/files", input.ToString());
+                return await _client.GetFromJsonAsync<List<TorrentFile?>>(uri);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "GetTorrentContents failed.");
+                return null;
+            }
+        }
+
+        public async Task<string> SetFilePriority(string hash, int index, int priority)
+        {
+            try
+            {
+                var formData = new List<KeyValuePair<string, string>>
+                {
+                    new("hash", hash),
+                    new("id", index.ToString()),
+                    new("priority", priority.ToString())
+                };
+                var content = new FormUrlEncodedContent(formData);
+
+                var response = await _client.PostAsync(BuildUri("api/v2/torrents/filePrio"), content);
+                return response.IsSuccessStatusCode ? "success" : "failed";
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "SetFilePriority failed for hash {Hash}.", hash);
                 return "failed";
             }
         }
+
         public async Task<string> SetMultipleFilePriorities(string hash, List<int> indexes, int priority)
         {
-            if (_client.BaseAddress != null)
+            try
             {
-                try
+                var formData = new List<KeyValuePair<string, string>>
                 {
-                    string index = string.Join('|', indexes);
-                    var formData = new List<KeyValuePair<string, string>>();
-                    formData.Add(new KeyValuePair<string, string>("hash", hash));
-                    formData.Add(new KeyValuePair<string, string>("id", index));
-                    formData.Add(new KeyValuePair<string, string>("priority", priority.ToString()));
-                    var content = new FormUrlEncodedContent(formData);
+                    new("hash", hash),
+                    new("id", string.Join('|', indexes)),
+                    new("priority", priority.ToString())
+                };
+                var content = new FormUrlEncodedContent(formData);
 
-
-                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
-                    builder.Path = "api/v2/torrents/filePrio";
-                    var response = await _client.PostAsync(builder.Uri, content);
-
-                    return "success";
-                }
-                catch (Exception ex)
-                {
-                    return "failed";
-                }
+                var response = await _client.PostAsync(BuildUri("api/v2/torrents/filePrio"), content);
+                return response.IsSuccessStatusCode ? "success" : "failed";
             }
-            else
+            catch (Exception ex)
             {
+                _logger.LogWarning(ex, "SetMultipleFilePriorities failed for hash {Hash}.", hash);
                 return "failed";
             }
         }
-        //per torrent, can do do for multiple files at the same time
+
         public async Task<string> DeleteTorrents(List<string> hashes, bool deleteFiles = false)
         {
-            if (_client.BaseAddress != null)
+            try
             {
-                try
+                var formData = new List<KeyValuePair<string, string>>
                 {
+                    new("hashes", string.Join('|', hashes)),
+                    new("deleteFiles", deleteFiles ? "true" : "false")
+                };
+                var content = new FormUrlEncodedContent(formData);
 
-                    string hash = string.Join('|', hashes);
-                    var formData = new List<KeyValuePair<string, string>>();
-                    formData.Add(new KeyValuePair<string, string>("hashes", hash));
-                    formData.Add(new KeyValuePair<string, string>("deleteFiles", deleteFiles ? "true" : "false"));
-                    var content = new FormUrlEncodedContent(formData);
-
-
-                    UriBuilder builder = new UriBuilder(_client.BaseAddress);
-                    builder.Path = "api/v2/torrents/delete";
-                    var response = await _client.PostAsync(builder.Uri, content);
-
-                    return "success";
-                }
-                catch (Exception ex)
-                {
-                    return "failed";
-                }
+                var response = await _client.PostAsync(BuildUri("api/v2/torrents/delete"), content);
+                return response.IsSuccessStatusCode ? "success" : "failed";
             }
-            else
+            catch (Exception ex)
             {
+                _logger.LogWarning(ex, "DeleteTorrents failed.");
                 return "failed";
             }
         }

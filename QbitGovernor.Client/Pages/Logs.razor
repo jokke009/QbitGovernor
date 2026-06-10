@@ -1,0 +1,81 @@
+@page "/logs"
+@implements IDisposable
+@inject GovernorHubClient Hub
+
+<PageTitle>Logs</PageTitle>
+
+<h1>Governor logs</h1>
+
+<p class="state">
+    Hub: <strong>@_state</strong> — @(_entries.Count) entries (newest first).
+    <button class="link" @onclick="Clear">clear view</button>
+</p>
+
+@if (_error is not null)
+{
+    <p class="error">@_error</p>
+}
+
+<QuickGrid Items="@(_entries.AsQueryable())" Class="logs-grid">
+    <PropertyColumn Property="@(e => e.Timestamp.LocalDateTime)" Title="Time" Format="HH:mm:ss" Sortable="true" />
+    <PropertyColumn Property="@(e => e.Level)" Title="Level" Sortable="true" />
+    <PropertyColumn Property="@(e => e.Category)" Title="Category" Sortable="true" />
+    <PropertyColumn Property="@(e => e.Message)" Title="Message" />
+</QuickGrid>
+
+@code {
+    // Bounded so a long-running session doesn't grow unbounded in the browser.
+    private const int MaxRows = 500;
+
+    private readonly List<LogEntryDto> _entries = new();
+    private string _state = "connecting";
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Hub.LogEntryAppended += OnAppended;
+        Hub.ConnectionStateChanged += OnConnectionStateChanged;
+
+        try
+        {
+            await Hub.EnsureStartedAsync();
+            _state = Hub.State.ToString();
+            var initial = await Hub.GetRecentLogsAsync(MaxRows);
+            // Newest first in the grid.
+            _entries.Clear();
+            _entries.AddRange(initial.OrderByDescending(e => e.Timestamp));
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load recent logs: {ex.Message}";
+        }
+    }
+
+    private void OnConnectionStateChanged(Microsoft.AspNetCore.SignalR.Client.HubConnectionState s)
+    {
+        _state = s.ToString();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnAppended(LogEntryDto entry)
+    {
+        _entries.Insert(0, entry);
+        if (_entries.Count > MaxRows)
+        {
+            _entries.RemoveAt(_entries.Count - 1);
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void Clear()
+    {
+        _entries.Clear();
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        Hub.LogEntryAppended -= OnAppended;
+        Hub.ConnectionStateChanged -= OnConnectionStateChanged;
+    }
+}

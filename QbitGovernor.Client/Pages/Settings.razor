@@ -1,0 +1,166 @@
+@page "/"
+@implements IDisposable
+@inject GovernorHubClient Hub
+
+<PageTitle>Settings</PageTitle>
+
+<h1>Settings</h1>
+
+<p class="state">
+    Hub: <strong>@_state</strong>
+    @if (_savedAt is not null)
+    {
+        <span class="ok">— saved at @_savedAt.Value.LocalDateTime.ToString("HH:mm:ss")</span>
+    }
+    @if (_externalUpdate)
+    {
+        <span class="info">— updated by another client</span>
+    }
+</p>
+
+@if (_model is null)
+{
+    <p><em>Loading current configuration…</em></p>
+}
+else
+{
+    <EditForm Model="_model" OnValidSubmit="OnSave">
+        <DataAnnotationsValidator />
+
+        <div class="field">
+            <label>Title</label>
+            <InputText @bind-Value="_model.Title" />
+        </div>
+
+        <div class="field">
+            <label>qBittorrent endpoint (e.g. http://192.168.1.10:8080)</label>
+            <InputText @bind-Value="_model.ServerBaseEndPoint" />
+            <ValidationMessage For="@(() => _model.ServerBaseEndPoint)" />
+        </div>
+
+        <div class="field">
+            <label>Username</label>
+            <InputText @bind-Value="_model.Username" />
+            <ValidationMessage For="@(() => _model.Username)" />
+        </div>
+
+        <div class="field">
+            <label>Password</label>
+            <InputText type="password" @bind-Value="_model.Password" />
+            <ValidationMessage For="@(() => _model.Password)" />
+        </div>
+
+        <div class="field">
+            <label>Min file size filter (MB)</label>
+            <InputNumber @bind-Value="_model.MinFileSizeFilter" />
+            <ValidationMessage For="@(() => _model.MinFileSizeFilter)" />
+        </div>
+
+        <div class="field">
+            <label>Extension filters (one per line)</label>
+            <textarea rows="8" @bind="_extFiltersText"></textarea>
+            <small>Files whose name contains any of these substrings will be skipped (priority = Do Not Download).</small>
+        </div>
+
+        <button type="submit" disabled="@_saving">@(_saving ? "Saving…" : "Save")</button>
+        @if (_error is not null)
+        {
+            <p class="error">@_error</p>
+        }
+    </EditForm>
+}
+
+@code {
+    private SettingsDto? _model;
+    private string _extFiltersText = string.Empty;
+    private string _state = "connecting";
+    private DateTimeOffset? _savedAt;
+    private bool _externalUpdate;
+    private bool _saving;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Hub.SettingsUpdated += OnSettingsUpdated;
+        Hub.SettingsSaved += OnSettingsSaved;
+        Hub.ConnectionStateChanged += OnConnectionStateChanged;
+
+        try
+        {
+            await Hub.EnsureStartedAsync();
+            _state = Hub.State.ToString();
+            var current = await Hub.GetSettingsAsync();
+            ApplyIncoming(current, fromExternal: false);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load settings: {ex.Message}";
+        }
+    }
+
+    private void OnConnectionStateChanged(Microsoft.AspNetCore.SignalR.Client.HubConnectionState s)
+    {
+        _state = s.ToString();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnSettingsUpdated(SettingsDto dto)
+    {
+        // Broadcast to every connected client. If we authored the change we'll
+        // also get SettingsSaved separately; suppress the "external" flag in that case.
+        if (_saving) return;
+        ApplyIncoming(dto, fromExternal: true);
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnSettingsSaved(SettingsDto dto)
+    {
+        _savedAt = DateTimeOffset.UtcNow;
+        _externalUpdate = false;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void ApplyIncoming(SettingsDto dto, bool fromExternal)
+    {
+        _model = new SettingsDto
+        {
+            Title = dto.Title,
+            ServerBaseEndPoint = dto.ServerBaseEndPoint,
+            Username = dto.Username,
+            Password = dto.Password,
+            MinFileSizeFilter = dto.MinFileSizeFilter,
+            ExtFilters = dto.ExtFilters?.ToList() ?? new List<string>()
+        };
+        _extFiltersText = string.Join('\n', _model.ExtFilters);
+        _externalUpdate = fromExternal;
+    }
+
+    private async Task OnSave()
+    {
+        if (_model is null) return;
+        _saving = true;
+        _error = null;
+        try
+        {
+            _model.ExtFilters = _extFiltersText
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+            await Hub.SaveSettingsAsync(_model);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        Hub.SettingsUpdated -= OnSettingsUpdated;
+        Hub.SettingsSaved -= OnSettingsSaved;
+        Hub.ConnectionStateChanged -= OnConnectionStateChanged;
+    }
+}

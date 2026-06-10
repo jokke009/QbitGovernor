@@ -1,0 +1,228 @@
+:root {
+    --bg: #0e1116;
+    --panel: #1a1f29;
+    --panel-2: #232a36;
+    --text: #e4e8ee;
+    --muted: #93a0b2;
+    --accent: #4cc9f0;
+    --accent-hover: #72d3f2;
+    --ok: #5bd66a;
+    --warn: #f6c453;
+    --err: #f06363;
+    --border: #2d3543;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+a {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+a:hover {
+    color: var(--accent-hover);
+}
+
+#app, .page {
+    display: flex;
+    min-height: 100vh;
+}
+
+.sidebar {
+    width: 220px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 1.5rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.brand {
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}
+
+.nav-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.nav-link {
+    display: block;
+    padding: 0.5rem 0.75rem;
+    border-radius: 6px;
+    color: var(--text);
+    transition: background 0.15s ease;
+}
+
+.nav-link:hover {
+    background: var(--panel-2);
+}
+
+.nav-link.active {
+    background: var(--panel-2);
+    color: var(--accent);
+}
+
+main {
+    flex: 1;
+    padding: 2rem 2.5rem;
+    overflow: auto;
+}
+
+h1 {
+    margin: 0 0 1.25rem 0;
+    font-size: 1.5rem;
+}
+
+.state {
+    color: var(--muted);
+    font-size: 0.9rem;
+    margin-bottom: 1.5rem;
+}
+
+.state .ok { color: var(--ok); margin-left: 0.5rem; }
+.state .info { color: var(--accent); margin-left: 0.5rem; }
+.state .error { color: var(--err); margin-left: 0.5rem; }
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 1rem;
+    max-width: 560px;
+}
+
+.field label {
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+
+.field small {
+    color: var(--muted);
+    font-size: 0.75rem;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="number"],
+textarea {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.5rem 0.75rem;
+    font: inherit;
+}
+
+input:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+textarea {
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.875rem;
+}
+
+button {
+    background: var(--accent);
+    color: #06121a;
+    border: 0;
+    border-radius: 6px;
+    padding: 0.55rem 1.1rem;
+    font-weight: 600;
+    cursor: pointer;
+    margin-top: 0.5rem;
+}
+
+button:hover { background: var(--accent-hover); }
+button:disabled {
+    background: var(--panel-2);
+    color: var(--muted);
+    cursor: progress;
+}
+
+button.link {
+    background: transparent;
+    color: var(--accent);
+    padding: 0;
+    margin-left: 1rem;
+    font: inherit;
+    font-weight: normal;
+}
+
+.error {
+    color: var(--err);
+    margin-top: 0.5rem;
+}
+
+.validation-message {
+    color: var(--err);
+    font-size: 0.8rem;
+}
+
+.loading {
+    color: var(--muted);
+    padding: 2rem;
+}
+
+.logs-grid {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    font-size: 0.875rem;
+}
+
+.logs-grid th,
+.logs-grid td {
+    text-align: left;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.logs-grid th {
+    background: var(--panel-2);
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.logs-grid tr:last-child td { border-bottom: 0; }
+
+#blazor-error-ui {
+    background: var(--err);
+    color: #fff;
+    bottom: 0;
+    box-shadow: 0 -1px 2px rgba(0, 0, 0, .2);
+    display: none;
+    left: 0;
+    padding: 0.6rem 1.25rem 0.7rem 1.25rem;
+    position: fixed;
+    width: 100%;
+    z-index: 1000;
+}
+
+#blazor-error-ui .dismiss {
+    cursor: pointer;
+    position: absolute;
+    right: 0.75rem;
+    top: 0.5rem;
+}
