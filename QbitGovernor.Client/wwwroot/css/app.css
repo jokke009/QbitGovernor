@@ -226,3 +226,140 @@ button.link {
     right: 0.75rem;
     top: 0.5rem;
 }
+
+fieldset {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    max-width: 900px;
+}
+
+details {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 1rem;
+    padding: 1rem 1.25rem;
+    background: var(--panel);
+}
+
+summary {
+    cursor: pointer;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+summary span {
+    display: block;
+    margin: .4rem 0 0 1.1rem;
+    font-size: .85rem;
+    color: var(--muted);
+    font-weight: normal;
+}
+
+.instance-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 1rem;
+    margin-top: 1rem;
+}
+
+.instance-grid input, .instance-grid textarea, select {
+    min-width: 0;
+    background: var(--bg);
+    color: var(--text);
+    padding: .55rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font: inherit;
+}
+
+.rules {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+}
+
+details button.link { margin-left: 0; }
+input[type=checkbox] { accent-color: var(--accent); }
+
+@media (max-width: 760px) {
+    .page { flex-direction: column; }
+    .sidebar { width: 100%; padding: 1rem; gap: .5rem; }
+    .nav-menu { flex-direction: row; }
+    main { padding: 1rem; }
+    .instance-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.connection-test {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem;
+    margin-bottom: 1rem;
+    font-size: .9rem;
+}
+
+.connection-test button, .connection-test .error { margin: 0; }
+.connection-test .ok, .status-table .Connected { color: var(--ok); }
+.status-table .Retrying { color: var(--warn); }
+.status-table .Checking { color: var(--accent); }
+.status-table .Disabled, .status-table .detail { color: var(--muted); }
+.status-table { overflow-x: auto; }
+.status-table td { vertical-align: top; }
+.status-table .detail { margin-top: .3rem; max-width: 24rem; }
+
+.service-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .75rem;
+    margin-bottom: 1.25rem;
+}
+
+.service-controls button { margin: 0; }
+.service-controls .shutdown {
+    background: transparent;
+    border: 1px solid var(--err);
+    color: var(--err);
+}
+.service-controls .shutdown:hover { background: var(--panel-2); }
+.status-table .Stopped { color: var(--warn); }
+
+.key-input {
+    display: flex;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+
+.key-input input { flex: 1 1 10rem; }
+.key-input button { margin: 0; font-size: .85rem; }
+
+.transfer-rates {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.6;
+}
+
+.torrent-actions {
+    display: flex;
+    gap: .4rem;
+}
+
+.torrent-actions button {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    color: var(--accent);
+    background: var(--panel-2);
+    font: 1.15rem/1 "Noto Sans Symbols 2", "Segoe UI Symbol", sans-serif;
+}
+
+.torrent-actions .remove { color: var(--err); }
+.torrent-actions button:hover:not(:disabled) { background: var(--border); }
+.torrent-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.action-result { font-size: .8rem; max-width: 13rem; }
+.action-result:not(:empty) { margin-top: .4rem; }

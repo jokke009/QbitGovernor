@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+export QBITGOVERNOR_DATA_DIR="${QBITGOVERNOR_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/qbitgovernor}"
+exec "$appdir/app/QbitGovernor.Service" "$@"

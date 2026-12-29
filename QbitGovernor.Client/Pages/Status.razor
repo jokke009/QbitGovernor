@@ -1,0 +1,235 @@
+@page "/status"
+@implements IDisposable
+@inject GovernorHubClient Hub
+@inject IJSRuntime JS
+
+<PageTitle>Status · QbitGovernor</PageTitle>
+
+<h1>Connection status</h1>
+@if (Hub.ShuttingDown)
+{
+    <p role="status">QbitGovernor is shutting down. Start it again to reconnect.</p>
+}
+else
+{
+    <p class="state">Governor connection · @Hub.State</p>
+    @if (_status != null)
+    {
+        <div class="service-controls">
+            <strong>Monitoring @(_status.Monitoring ? "running" : "stopped")</strong>
+            <button disabled="@_busy" @onclick="ToggleMonitoring">
+                @(_status.Monitoring ? "Stop monitoring" : "Resume monitoring")
+            </button>
+            <button class="shutdown" disabled="@_busy" @onclick="Shutdown">Shut down QbitGovernor</button>
+        </div>
+    }
+    @if (_actionError != null)
+    {
+        <p class="error" role="alert">@_actionError</p>
+    }
+    @if (_error != null)
+    {
+        <p class="error" role="alert">@_error</p>
+    }
+    else if (_status == null)
+    {
+        <p>Loading status…</p>
+    }
+    else if (_status.Instances.Count == 0)
+    {
+        <p>Add a qBittorrent instance in <a href="/">Settings</a> to monitor its connection.</p>
+    }
+    else
+    {
+        <div class="status-table">
+            <table class="logs-grid">
+                <thead>
+                    <tr><th>Instance</th><th>Web UI</th><th>Connection</th><th>Download / Upload</th><th>Last check (local time)</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var instance in _status.Instances)
+                    {
+                        var pending = _pending.Contains(instance.Id);
+                        var disabled = pending || _busy || instance.State != ConnectionState.Connected;
+                        <tr @key="instance.Id">
+                            <td>@instance.Title</td>
+                            <td>@instance.Endpoint</td>
+                            <td>
+                                <strong class="@instance.State">@instance.State</strong>
+                                @if (instance.Detail != null)
+                                {
+                                    <div class="detail">@instance.Detail</div>
+                                }
+                            </td>
+                            <td class="transfer-rates">
+                                <div>↓ @Speed(instance.DownloadSpeed)</div>
+                                <div>↑ @Speed(instance.UploadSpeed)</div>
+                            </td>
+                            <td>@(instance.LastCheck?.LocalDateTime.ToString("g") ?? "—")</td>
+                            <td>
+                                <div class="torrent-actions">
+                                    <button title="@SkipTip" aria-label="@SkipTip" disabled="@disabled"
+                                            @onclick="() => RunAction(instance, TorrentAction.SkipFiles)">
+                                        <span aria-hidden="true">⏭︎</span>
+                                    </button>
+                                    <button class="remove" title="@RemoveTip" aria-label="@RemoveTip" disabled="@disabled"
+                                            @onclick="() => RunAction(instance, TorrentAction.RemoveCompleted)">
+                                        <span aria-hidden="true">🗑︎</span>
+                                    </button>
+                                </div>
+                                <div role="status" class="action-result">
+                                    @if (pending)
+                                    {
+                                        <span>Working…</span>
+                                    }
+                                    else if (_results.TryGetValue(instance.Id, out var result))
+                                    {
+                                        <span class="@(result.Success ? "Connected" : "error")">@result.Message</span>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+}
+
+@code {
+    private readonly CancellationTokenSource _lifetime = new();
+    private GovernorStatus? _status;
+    private bool _busy;
+    private string? _actionError;
+    private string? _error;
+
+    private const string SkipTip = "Run file skipping once using this instance’s saved filters";
+    private const string RemoveTip = "Remove all completed torrents from qBittorrent and keep files on disk";
+    private readonly HashSet<Guid> _pending = [];
+    private readonly Dictionary<Guid, TorrentActionResult> _results = [];
+
+    private static string Speed(long? bytesPerSecond)
+    {
+        if (bytesPerSecond is not long rate) return "—";
+        return rate switch
+        {
+            >= 1_000_000_000 => $"{rate / 1_000_000_000d:0.##} GB/s",
+            >= 1_000_000 => $"{rate / 1_000_000d:0.##} MB/s",
+            >= 1_000 => $"{rate / 1_000d:0.##} kB/s",
+            _ => $"{rate} B/s"
+        };
+    }
+
+    private async Task RunAction(InstanceStatus instance, TorrentAction action)
+    {
+        if (!_pending.Add(instance.Id)) return;
+        try
+        {
+            if (action == TorrentAction.RemoveCompleted &&
+                !await JS.InvokeAsync<bool>("confirm",
+                    $"Remove all completed torrents from {instance.Title} ({instance.Endpoint})? " +
+                    "Seeding will stop for those torrents. Downloaded files will stay on disk."))
+                return;
+
+            _results[instance.Id] = await Hub.RunTorrentActionAsync(instance, action);
+        }
+        catch (Exception ex)
+        {
+            _results[instance.Id] = new(false, ex.Message);
+        }
+        finally
+        {
+            _pending.Remove(instance.Id);
+        }
+    }
+
+    private async Task ToggleMonitoring()
+    {
+        _busy = true;
+        _actionError = null;
+        try
+        {
+            _status = await Hub.SetMonitoringAsync(!_status!.Monitoring);
+        }
+        catch (Exception ex)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task Shutdown()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm",
+            "Stop monitoring and exit QbitGovernor? The web UI will disconnect. qBittorrent will keep running."))
+            return;
+
+        _busy = true;
+        _actionError = null;
+        try
+        {
+            await Hub.ShutdownAsync();
+        }
+        catch (Exception ex)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    protected override Task OnInitializedAsync()
+    {
+        Hub.ConnectionStateChanged += StateChanged;
+        _ = RefreshAsync(_lifetime.Token);
+        return Task.CompletedTask;
+    }
+
+    private void StateChanged(Microsoft.AspNetCore.SignalR.Client.HubConnectionState state)
+    {
+        if (Hub.ShuttingDown) _lifetime.Cancel();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RefreshAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            do
+            {
+                try
+                {
+                    await Hub.EnsureStartedAsync(token);
+                    if (!_busy)
+                    {
+                        var status = await Hub.GetStatusAsync(token);
+                        if (!_busy) _status = status;
+                    }
+                    _error = null;
+                }
+                catch (Exception) when (!token.IsCancellationRequested)
+                {
+                    _status = null;
+                    _error = "Status unavailable. Retrying…";
+                }
+
+                if (!token.IsCancellationRequested) StateHasChanged();
+            } while (await timer.WaitForNextTickAsync(token));
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+    }
+
+    public void Dispose()
+    {
+        Hub.ConnectionStateChanged -= StateChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

@@ -4,32 +4,24 @@ using QbitGovernor.Service.Hubs;
 using QbitGovernor.Service.Settings;
 using QbitGovernor.Shared.Hubs;
 
-var builder = WebApplication.CreateBuilder(args);
+// Published applications can be launched from any working directory.
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"))
+        ? AppContext.BaseDirectory : null
+});
 
-builder.Configuration
-    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
-    .AddJsonFile($"appsettings.{builder.Environment.EnvironmentName}.json", true, true);
-
-// Local UI only by default; user can override via ASPNETCORE_URLS / launchSettings.
-builder.WebHost.UseUrls("http://localhost:5000");
+if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+    builder.WebHost.UseUrls("http://localhost:5000");
 
 builder.Services.Configure<AppSettings>(builder.Configuration.GetSection("Config"));
 
 builder.Services.AddSingleton<ISettingsStore, SettingsStore>();
 builder.Services.AddSingleton<IGovernorEvents, GovernorEvents>();
 
-builder.Services.AddHttpClient<QbitService>(client =>
-    {
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("QbitGovernor");
-    })
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
-    {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        UseCookies = true
-    })
-    .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
-
-builder.Services.AddHostedService<Worker>();
+builder.Services.AddSingleton<Worker>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<Worker>());
 
 builder.Services.AddSignalR();
 
@@ -51,3 +43,5 @@ app.MapHub<GovernorHub>(HubConstants.HubPath);
 app.MapFallbackToFile("index.html");
 
 app.Run();
+
+public partial class Program { }

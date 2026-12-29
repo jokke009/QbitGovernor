@@ -2,282 +2,401 @@ using System.Collections.Concurrent;
 using QbitApi.Library;
 using QbitApi.Library.Queries;
 using QbitGovernor.Service.Events;
-using QbitGovernor.Service.Models;
 using QbitGovernor.Service.Settings;
 using QbitGovernor.Shared.Models;
-using File = QbitGovernor.Service.Models.File;
 
-namespace QbitGovernor.Service
+namespace QbitGovernor.Service;
+
+public sealed class Worker(ISettingsStore settings, IGovernorEvents events,
+    ILogger<Worker> logger) : BackgroundService
 {
-    public class Worker : BackgroundService
+    private readonly ConcurrentDictionary<SettingsDto, InstanceStatus> _status = new();
+
+    private sealed class Session(QbitService api, CancellationToken lifetime)
     {
-        private readonly ILogger<Worker> _logger;
-        private readonly QbitService _qbService;
-        private readonly ISettingsStore _settings;
-        private readonly IGovernorEvents _events;
+        public QbitService Api { get; } = api;
+        public CancellationToken Lifetime { get; } = lifetime;
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+    }
 
-        private ConcurrentDictionary<string, Torrent>? _torrents;
-        private bool _isAuthenticated;
-        private CancellationTokenSource? _reinitCts;
+    private readonly ConcurrentDictionary<SettingsDto, Session> _sessions = new();
+    private readonly SemaphoreSlim _control = new(1, 1);
+    private volatile bool _monitoring = true;
+    private GovernorSettings? _snapshot;
+    private CancellationTokenSource? _lifetime;
+    private Task _workers = Task.CompletedTask;
 
-        public bool IsAuthenticated { get => _isAuthenticated; private set => _isAuthenticated = value; }
-
-        public Worker(
-            ILogger<Worker> logger,
-            QbitService qbService,
-            ISettingsStore settings,
-            IGovernorEvents events)
+    public GovernorStatus GetStatus()
+    {
+        var running = _monitoring;
+        var rows = settings.Current.Instances.Select(instance =>
         {
-            _logger = logger;
-            _qbService = qbService;
-            _settings = settings;
-            _events = events;
+            if (running && _status.TryGetValue(instance, out var status)) return status;
 
-            _settings.Changed += OnSettingsChanged;
+            var state = !instance.Enabled ? ConnectionState.Disabled :
+                running ? ConnectionState.Checking : ConnectionState.Stopped;
+            return new InstanceStatus(instance.Id, instance.Title, instance.ServerBaseEndPoint, state, null, null);
+        }).ToList();
+        return new(running, rows);
+    }
+
+    private void Report(SettingsDto instance, ConnectionState state, string? detail = null, GlobalTransferInfo? transfer = null)
+    {
+        _status[instance] = new(instance.Id, instance.Title, instance.ServerBaseEndPoint,
+            state, DateTimeOffset.UtcNow, detail, transfer?.DownloadInfoSpeed, transfer?.UploadInfoSpeed);
+    }
+
+    public async Task<ConnectionTestResult> TestConnectionAsync(ConnectionTestRequest request, CancellationToken token)
+    {
+        var target = new SettingsDto { ServerBaseEndPoint = request.Endpoint };
+        if (!target.ValidEndpoint())
+            return new(false, "Enter a valid qBittorrent address and port.");
+
+        var saved = settings.Current.Instances.Find(item =>
+            item.Id == request.Id && item.ServerBaseEndPoint == request.Endpoint);
+        var password = request.Password;
+        string? apiKey = null;
+        if (request.UseApiKey)
+        {
+            apiKey = string.IsNullOrWhiteSpace(request.ApiKey) ? saved?.ApiKey : request.ApiKey.Trim();
+            if (!SettingsDto.ValidApiKey(apiKey))
+                return new(false, "Enter a valid qBittorrent API key.");
+        }
+        else
+        {
+            if (string.IsNullOrEmpty(password) && saved?.Username == request.Username)
+                password = saved?.Password;
+            if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(password))
+                return new(false, "Enter a username and password for this connection.");
         }
 
-        private void OnSettingsChanged(object? sender, SettingsDto e)
+        // A separate client keeps the test independent of the monitoring session.
+        using var api = new QbitService(request.Endpoint, logger, apiKey);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        try
         {
-            _logger.LogInformation("Settings changed; scheduling worker re-init.");
-            IsAuthenticated = false;
-            // Cancel any in-flight Task.Delay so the next loop iteration restarts init promptly.
-            _reinitCts?.Cancel();
-        }
-
-        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-        {
-            while (!stoppingToken.IsCancellationRequested && !IsAuthenticated)
+            if (!request.UseApiKey)
             {
-                if (await TryInit(stoppingToken)) break;
-
-                _logger.LogWarning("Initialization failed; retrying in 10s.");
-                await DelayWithReinitInterrupt(TimeSpan.FromSeconds(10), stoppingToken);
+                var login = await api.Login(request.Username, password!, timeout.Token);
+                if (!login.Success) return login;
             }
-
-            if (stoppingToken.IsCancellationRequested) return;
-
-            await ProcessTorrent(stoppingToken);
-
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                if (!IsAuthenticated)
-                {
-                    if (!await TryInit(stoppingToken))
-                    {
-                        await DelayWithReinitInterrupt(TimeSpan.FromSeconds(10), stoppingToken);
-                        continue;
-                    }
-                    await ProcessTorrent(stoppingToken);
-                }
-
-                if (_logger.IsEnabled(LogLevel.Information))
-                {
-                    var info = await _qbService.GetGlobalTransferInfo();
-                    if (info != null)
-                    {
-                        _logger.LogInformation(
-                            "Worker running at: {time}, global speed: {speed}B/s",
-                            DateTimeOffset.Now,
-                            info.DownloadInfoSpeed);
-                    }
-                    else
-                    {
-                        _logger.LogWarning("GetGlobalTransferInfo returned null; session may have expired.");
-                        await _events.RecordAsync(
-                            GovernorLogLevel.Warning,
-                            "Session",
-                            "Lost connection to qBittorrent; will re-authenticate.",
-                            stoppingToken);
-                        IsAuthenticated = false;
-                    }
-                }
-
-                await DelayWithReinitInterrupt(TimeSpan.FromSeconds(2), stoppingToken);
-            }
-        }
-
-        /// <summary>
-        /// Awaits a delay that can be cut short by a settings change so re-init
-        /// happens promptly rather than after the next scheduled tick.
-        /// </summary>
-        private async Task DelayWithReinitInterrupt(TimeSpan delay, CancellationToken stoppingToken)
-        {
-            using var local = new CancellationTokenSource();
-            _reinitCts = local;
             try
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, local.Token);
-                await Task.Delay(delay, linked.Token);
-            }
-            catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
-            {
-                // Reinit was requested; swallow.
+                var torrents = await api.GetTorrentList(token: timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+                return torrents == null
+                    ? new(false, "Could not read the torrent list. Check the Web UI address and credentials.")
+                    : new(true, $"Connected to {request.Endpoint}. Read {torrents.Count} torrent(s).");
             }
             finally
             {
-                _reinitCts = null;
+                if (!request.UseApiKey) await api.Logout(timeout.Token);
             }
         }
-
-        private async Task<bool> TryInit(CancellationToken stoppingToken)
+        catch (UnauthorizedAccessException ex)
         {
+            return new(false, ex.Message);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return new(false, "Connection test timed out.");
+        }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                await _control.WaitAsync(stoppingToken);
+                try
+                {
+                    if (_monitoring && _snapshot != settings.Current)
+                        await RestartWorkersAsync();
+                }
+                finally
+                {
+                    _control.Release();
+                }
+                await Task.Delay(1000, stoppingToken);
+            }
+        }
+        finally
+        {
+            await _control.WaitAsync();
             try
             {
-                var current = _settings.Current;
-
-                var logoutResult = await _qbService.Logout();
-                _logger.LogInformation("Logout: {Result}", logoutResult);
-                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-
-                var loggedIn = await _qbService.Login(current.Username, current.Password);
-                if (!loggedIn)
-                {
-                    _logger.LogError("Login failed for user {User} at {Endpoint}.",
-                        current.Username, current.ServerBaseEndPoint);
-                    await _events.RecordAsync(
-                        GovernorLogLevel.Error,
-                        "Login",
-                        $"Login attempt failed for user '{current.Username}' at {current.ServerBaseEndPoint}.",
-                        stoppingToken);
-                    return false;
-                }
-
-                IsAuthenticated = true;
-                _logger.LogInformation("Login Success!");
-                await _events.RecordAsync(
-                    GovernorLogLevel.Information,
-                    "Login",
-                    $"Login successful as '{current.Username}' at {current.ServerBaseEndPoint}.",
-                    stoppingToken);
-                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-
-                var torlist = await _qbService.GetTorrentList();
-                if (torlist == null)
-                {
-                    _logger.LogError("GetTorrentList returned null after successful login.");
-                    await _events.RecordAsync(
-                        GovernorLogLevel.Error,
-                        "Init",
-                        "GetTorrentList returned null after a successful login.",
-                        stoppingToken);
-                    IsAuthenticated = false;
-                    return false;
-                }
-
-                _torrents = new ConcurrentDictionary<string, Torrent>(
-                    torlist
-                        .Where(tor => tor != null && !string.IsNullOrEmpty(tor!.Hash))
-                        .ToDictionary(tor => tor!.Hash, tor => new Torrent(tor!.Hash)));
-
-                foreach (var torrent in _torrents)
-                {
-                    var query = new TorrentContentsQuery { Hash = torrent.Key };
-                    var result = await _qbService.GetTorrentContents(query);
-                    if (result == null) continue;
-
-                    foreach (TorrentFile? torfile in result)
-                    {
-                        if (torfile == null) continue;
-                        torrent.Value.Files.TryAdd(
-                            torfile.Index,
-                            new File(
-                                torfile.Index,
-                                torfile.Name,
-                                torfile.Size,
-                                torfile.Priority == TorrentFile.FilePriority.DoNotDownload));
-                    }
-                }
-
-                await _events.RecordAsync(
-                    GovernorLogLevel.Information,
-                    "Init",
-                    $"Loaded {_torrents.Count} torrent(s).",
-                    stoppingToken);
-
-                return true;
+                _monitoring = false;
+                await RestartWorkersAsync();
             }
-            catch (OperationCanceledException)
+            finally
             {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unexpected error during initialization.");
-                await _events.RecordAsync(
-                    GovernorLogLevel.Error,
-                    "Init",
-                    $"Unexpected error during initialization: {ex.Message}",
-                    stoppingToken);
-                IsAuthenticated = false;
-                return false;
+                _control.Release();
             }
         }
+    }
 
-        private async Task ProcessTorrent(CancellationToken stoppingToken)
+    public async Task<GovernorStatus> SetMonitoringAsync(bool enabled, CancellationToken token)
+    {
+        await _control.WaitAsync(token);
+        try
         {
-            if (_torrents == null || _torrents.IsEmpty) return;
-
-            var extFilters = _settings.Current.ExtFilters;
-            var updated = 0;
-
-            foreach (var torrent in _torrents)
+            if (_monitoring != enabled)
             {
-                foreach (var file in torrent.Value.Files)
+                _monitoring = enabled;
+                await RestartWorkersAsync();
+                await events.RecordAsync(GovernorLogLevel.Information, "Service",
+                    enabled ? "Monitoring resumed." : "Monitoring stopped.");
+            }
+            return GetStatus();
+        }
+        finally
+        {
+            _control.Release();
+        }
+    }
+
+    // Only called while holding _control. Wait for old requests to finish before starting new ones.
+    private async Task RestartWorkersAsync()
+    {
+        if (_lifetime != null)
+        {
+            await _lifetime.CancelAsync();
+            try
+            {
+                await _workers;
+            }
+            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+            _lifetime.Dispose();
+            _lifetime = null;
+        }
+        _status.Clear();
+        if (!_monitoring) return;
+
+        _snapshot = settings.Current;
+        _lifetime = new CancellationTokenSource();
+        _workers = Task.WhenAll(_snapshot.Instances.Where(item => item.Enabled)
+            .Select(item => MonitorAsync(item, _lifetime.Token)));
+    }
+
+    public async Task<TorrentActionResult> RunTorrentActionAsync(
+        Guid instanceId, string endpoint, TorrentAction action, CancellationToken token)
+    {
+        var current = settings.Current.Instances.Find(item =>
+            item.Id == instanceId && item.ServerBaseEndPoint == endpoint);
+        if (current == null || !_sessions.TryGetValue(current, out var session))
+            return new(false, "This instance is no longer connected. Refresh Status.");
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, session.Lifetime);
+        var cancellation = linked.Token;
+        await session.Gate.WaitAsync(cancellation);
+
+        var label = $"{current.Title} ({endpoint})";
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!_monitoring || !settings.Current.Instances.Contains(current) ||
+                !_status.TryGetValue(current, out var status) || status.State != ConnectionState.Connected)
+                return new(false, "This instance is no longer connected. Refresh Status.");
+
+            var result = action switch
+            {
+                TorrentAction.SkipFiles => await SkipOnceAsync(session.Api, current, label, cancellation),
+                TorrentAction.RemoveCompleted => await RemoveCompletedAsync(session.Api, current, cancellation),
+                _ => new TorrentActionResult(false, "Unknown torrent action.")
+            };
+            await events.RecordAsync(result.Success ? GovernorLogLevel.Information : GovernorLogLevel.Warning,
+                label, result.Message, cancellation);
+            return result;
+        }
+        catch (Exception ex) when (!cancellation.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Manual action failed for {Instance}", label);
+            const string message = "Could not finish the action. Check the connection and logs.";
+            await events.RecordAsync(GovernorLogLevel.Warning, label, message, cancellation);
+            return new(false, message);
+        }
+        finally
+        {
+            session.Gate.Release();
+        }
+    }
+
+    private async Task<TorrentActionResult> RemoveCompletedAsync(
+        QbitService api, SettingsDto current, CancellationToken token)
+    {
+        var query = new TorrentListQuery { Filter = TorrentListFilter.Completed };
+        var torrents = await api.GetTorrentList(query, token);
+        if (torrents == null) return new(false, "Could not load completed torrents.");
+
+        var hashes = torrents.OfType<TorrentInfo>()
+            .Where(item => item.Progress == 1 && item.AmountLeft == 0 &&
+                !string.IsNullOrWhiteSpace(item.Hash) && !item.Hash.Contains('|') &&
+                !item.Hash.Equals("all", StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.Hash).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (hashes.Count == 0) return new(true, "No completed torrents found.");
+        if (!settings.Current.Instances.Contains(current))
+            return new(false, "Settings changed. Run the action again.");
+
+        token.ThrowIfCancellationRequested();
+        var result = await api.DeleteTorrents(hashes, deleteFiles: false, token: token);
+        return result == "success"
+            ? new(true, $"Removed {hashes.Count} completed torrent(s). Files kept on disk.")
+            : new(false, "Could not remove completed torrents. Check qBittorrent.");
+    }
+
+    private async Task<TorrentActionResult> SkipOnceAsync(
+        QbitService api, SettingsDto current, string label, CancellationToken token)
+    {
+        var torrents = await api.GetTorrentList(token: token);
+        if (torrents == null) return new(false, "Could not load torrents.");
+
+        var count = await SkipFilesAsync(api, current, torrents, null, label, token);
+        return new(true, count == 0 ? "No additional files to skip." : $"Skipped {count} file(s).");
+    }
+
+    private async Task MonitorAsync(SettingsDto current, CancellationToken stoppingToken)
+    {
+        if (current.UseApiKey && !SettingsDto.ValidApiKey(current.ApiKey))
+        {
+            Report(current, ConnectionState.Retrying, "Enter a valid qBittorrent API key.");
+            return;
+        }
+        using var api = new QbitService(current.ServerBaseEndPoint, logger,
+            current.UseApiKey ? current.ApiKey : null);
+        var session = new Session(api, stoppingToken);
+        _sessions[current] = session;
+        try
+        {
+            await PollAsync(current, session, stoppingToken);
+        }
+        finally
+        {
+            _sessions.TryRemove(current, out _);
+            // Drain an in-flight manual action before disposing the shared HTTP client.
+            await session.Gate.WaitAsync();
+            session.Gate.Release();
+        }
+    }
+
+    private async Task PollAsync(SettingsDto current, Session session, CancellationToken stoppingToken)
+    {
+        var api = session.Api;
+        var loggedIn = false;
+        var processed = new HashSet<string>();
+        var label = $"{current.Title} ({current.ServerBaseEndPoint})";
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var delay = TimeSpan.FromSeconds(5);
+            await session.Gate.WaitAsync(stoppingToken);
+            try
+            {
+                var login = current.UseApiKey || loggedIn
+                    ? null : await api.Login(current.Username, current.Password, stoppingToken);
+                if (login is { Success: false })
                 {
-                    if (extFilters.Any(s => file.Value.Name.Contains(s)))
-                    {
-                        file.Value.Skip = true;
-                    }
-                }
-
-                var skipIds = torrent.Value.GetSkipFileIds();
-                if (skipIds.Count == 0) continue;
-
-                var result = await _qbService.SetMultipleFilePriorities(
-                    torrent.Key,
-                    skipIds,
-                    (int)TorrentFile.FilePriority.DoNotDownload);
-
-                if (!string.Equals(result, "success", StringComparison.Ordinal))
-                {
-                    _logger.LogWarning(
-                        "Failed to update file priorities for torrent {Hash} ({FileCount} files): {Result}",
-                        torrent.Key, skipIds.Count, result);
+                    Report(current, ConnectionState.Retrying, login.Message);
+                    await events.RecordAsync(GovernorLogLevel.Warning, label, login.Message, stoppingToken);
+                    delay = TimeSpan.FromSeconds(10);
                 }
                 else
                 {
-                    updated++;
+                    await ScanAsync(api, current, processed, label, stoppingToken);
+                    if (!loggedIn)
+                        await events.RecordAsync(GovernorLogLevel.Information, label,
+                            "Connected to qBittorrent.", stoppingToken);
+                    loggedIn = true;
                 }
             }
-
-            await _events.RecordAsync(
-                GovernorLogLevel.Information,
-                "ProcessTorrent",
-                $"ProcessTorrent applied skip rules to {updated} torrent(s).",
-                stoppingToken);
-        }
-
-        // removes torrents that have been completed
-        private async Task ProcessAutoCleanup(CancellationToken stoppingToken)
-        {
-            var seedFilter = new TorrentListQuery
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
-                Filter = TorrentListFilter.Seeding
-            };
-            var seedingList = await _qbService.GetTorrentList(seedFilter);
-
-            await _events.RecordAsync(
-                GovernorLogLevel.Information,
-                "ProcessAutoCleanup",
-                $"ProcessAutoCleanup executed; found {seedingList?.Count ?? 0} seeding torrent(s).",
-                stoppingToken);
+                Report(current, ConnectionState.Retrying, ex is UnauthorizedAccessException
+                    ? ex.Message : "Could not read qBittorrent data.");
+                logger.LogWarning(ex, "qBittorrent scan failed.");
+                await events.RecordAsync(GovernorLogLevel.Warning, label,
+                    "Connection or scan failed. Retrying in 10 seconds.", stoppingToken);
+                loggedIn = false;
+                delay = TimeSpan.FromSeconds(10);
+            }
+            finally
+            {
+                session.Gate.Release();
+            }
+            await Task.Delay(delay, stoppingToken);
         }
+    }
 
-        public override void Dispose()
+    private async Task ScanAsync(QbitService api, SettingsDto current, HashSet<string> processed, string label, CancellationToken token)
+    {
+        var torrents = await api.GetTorrentList(token: token)
+            ?? throw new InvalidOperationException("Could not load torrents.");
+        var transfer = await api.GetGlobalTransferInfo(token);
+        Report(current, ConnectionState.Connected, transfer: transfer);
+        if (current.FilterFiles)
+            await SkipFilesAsync(api, current, torrents, processed, label, token);
+    }
+
+    private async Task<int> SkipFilesAsync(QbitService api, SettingsDto current, List<TorrentInfo?> torrents,
+        HashSet<string>? processed, string label, CancellationToken token)
+    {
+        var count = 0;
+        var active = torrents
+            .Where(t => t != null && !string.IsNullOrWhiteSpace(t.Hash) && t.Progress < 1)
+            .Select(t => t!.Hash)
+            .ToHashSet();
+        processed?.IntersectWith(active);
+
+        foreach (var hash in active)
         {
-            _settings.Changed -= OnSettingsChanged;
-            _reinitCts?.Dispose();
-            base.Dispose();
+            token.ThrowIfCancellationRequested();
+            if (!settings.Current.Instances.Contains(current)) throw new InvalidOperationException("Settings changed.");
+            if (processed?.Contains(hash) == true) continue;
+
+            var files = await api.GetTorrentContents(new TorrentContentsQuery { Hash = hash }, token);
+            // Magnet links can appear before their file metadata is available.
+            if (files == null) throw new InvalidOperationException("Could not load files.");
+            if (files.Count == 0) continue;
+
+            var skipIds = files
+                .OfType<TorrentFile>()
+                .Where(file => file.Priority != TorrentFile.FilePriority.DoNotDownload && Matches(file, current))
+                .Select(file => file.Index)
+                .ToList();
+
+            if (skipIds.Count > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!settings.Current.Instances.Contains(current)) throw new InvalidOperationException("Settings changed.");
+                var result = await api.SetMultipleFilePriorities(hash, skipIds,
+                    (int)TorrentFile.FilePriority.DoNotDownload, token);
+                if (result != "success")
+                {
+                    if (processed == null)
+                        throw new InvalidOperationException($"Could not update {hash}.");
+                    await events.RecordAsync(GovernorLogLevel.Warning, label,
+                        $"Could not update {hash}. Will retry.", token);
+                    continue;
+                }
+
+                count += skipIds.Count;
+                await events.RecordAsync(GovernorLogLevel.Information, label,
+                    $"Skipped {skipIds.Count} file(s) in {hash}.", token);
+            }
+            processed?.Add(hash);
         }
+        return count;
+    }
+
+    private static bool Matches(TorrentFile file, SettingsDto settings)
+    {
+        if (file.Size < settings.MinFileSizeFilter * 1_000_000L) return true;
+
+        var name = Path.GetFileName(file.Name);
+        return settings.ExtFilters.Any(filter =>
+            !string.IsNullOrWhiteSpace(filter) &&
+            (filter.StartsWith('.') ? name.EndsWith(filter, StringComparison.OrdinalIgnoreCase)
+                : name.Contains(filter, StringComparison.OrdinalIgnoreCase)));
     }
 }
