@@ -16,7 +16,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("name")]
         [Description("File name (including relative path)")]
-        public string Name { get; set; }
+        public string Name { get; set; } = string.Empty;
 
         [JsonPropertyName("size")]
         [Description("File size (bytes)")]
@@ -36,7 +36,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("piece_range")]
         [Description("The first number is the starting piece index and the second number is the ending piece index (inclusive)")]
-        public int[] PieceRange { get; set; }
+        public int[] PieceRange { get; set; } = [];
 
         [JsonPropertyName("availability")]
         [Description("Percentage of file pieces currently available (percentage/100)")]
