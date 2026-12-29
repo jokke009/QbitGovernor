@@ -74,8 +74,10 @@ jobs:
           docker compose config --quiet
           docker build -t ghcr.io/jokke009/qbitgovernor:latest .
           docker compose up -d --pull never
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:5000/ -o /dev/null
+          curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:5000/ -o /dev/null
           python3 packaging/smoke.py http://127.0.0.1:5000
           docker compose exec -T qbitgovernor sh -c 'test "$(id -u)" != 0 && test -w /data'
+      - if: failure()
+        run: docker compose logs --no-color
       - if: always()
         run: docker compose down -v
