@@ -40,10 +40,10 @@ public sealed class Worker(ISettingsStore settings, IGovernorEvents events,
         return new(running, rows);
     }
 
-    private void Report(SettingsDto instance, ConnectionState state, string? detail = null, GlobalTransferInfo? transfer = null)
+    private void Report(SettingsDto instance, ConnectionState state, string detail)
     {
         _status[instance] = new(instance.Id, instance.Title, instance.ServerBaseEndPoint,
-            state, DateTimeOffset.UtcNow, detail, transfer?.DownloadInfoSpeed, transfer?.UploadInfoSpeed);
+            state, DateTimeOffset.UtcNow, detail);
     }
 
     public async Task<ConnectionTestResult> TestConnectionAsync(ConnectionTestRequest request, CancellationToken token)
@@ -224,6 +224,13 @@ public sealed class Worker(ISettingsStore settings, IGovernorEvents events,
         }
     }
 
+    private static IEnumerable<string> CompletedHashes(IEnumerable<TorrentInfo?> torrents) =>
+        torrents.OfType<TorrentInfo>()
+            .Where(item => item.Progress == 1 && item.AmountLeft == 0 &&
+                !string.IsNullOrWhiteSpace(item.Hash) && !item.Hash.Contains('|') &&
+                !item.Hash.Equals("all", StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.Hash).Distinct(StringComparer.OrdinalIgnoreCase);
+
     private async Task<TorrentActionResult> RemoveCompletedAsync(
         QbitService api, SettingsDto current, CancellationToken token)
     {
@@ -231,11 +238,7 @@ public sealed class Worker(ISettingsStore settings, IGovernorEvents events,
         var torrents = await api.GetTorrentList(query, token);
         if (torrents == null) return new(false, "Could not load completed torrents.");
 
-        var hashes = torrents.OfType<TorrentInfo>()
-            .Where(item => item.Progress == 1 && item.AmountLeft == 0 &&
-                !string.IsNullOrWhiteSpace(item.Hash) && !item.Hash.Contains('|') &&
-                !item.Hash.Equals("all", StringComparison.OrdinalIgnoreCase))
-            .Select(item => item.Hash).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var hashes = CompletedHashes(torrents).ToList();
         if (hashes.Count == 0) return new(true, "No completed torrents found.");
         if (!settings.Current.Instances.Contains(current))
             return new(false, "Settings changed. Run the action again.");
@@ -332,8 +335,15 @@ public sealed class Worker(ISettingsStore settings, IGovernorEvents events,
     {
         var torrents = await api.GetTorrentList(token: token)
             ?? throw new InvalidOperationException("Could not load torrents.");
-        var transfer = await api.GetGlobalTransferInfo(token);
-        Report(current, ConnectionState.Connected, transfer: transfer);
+        var transferTask = api.GetGlobalTransferInfo(token);
+        var spaceTask = api.GetFreeSpaceAsync(token);
+        await Task.WhenAll(transferTask, spaceTask);
+        var transfer = await transferTask;
+        var remaining = torrents.OfType<TorrentInfo>().Sum(item => Math.Max(0, item.AmountLeft));
+        _status[current] = new(current.Id, current.Title, current.ServerBaseEndPoint,
+            ConnectionState.Connected, DateTimeOffset.UtcNow, null,
+            transfer?.DownloadInfoSpeed, transfer?.UploadInfoSpeed,
+            CompletedHashes(torrents).Count(), remaining, await spaceTask);
         if (current.FilterFiles)
             await SkipFilesAsync(api, current, torrents, processed, label, token);
     }

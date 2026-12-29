@@ -44,7 +44,23 @@ else
         <div class="status-table">
             <table class="logs-grid">
                 <thead>
-                    <tr><th>Instance</th><th>Web UI</th><th>Connection</th><th>Download / Upload</th><th>Last check (local time)</th><th>Actions</th></tr>
+                    <tr>
+                        <th>Instance</th>
+                        <th>Web UI</th>
+                        <th>Connection</th>
+                        <th>Download / Upload</th>
+                        <th scope="col" class="metric" title="@CompletedTip" aria-label="@CompletedTip">
+                            <span aria-hidden="true">✓</span>
+                        </th>
+                        <th scope="col" class="metric" title="@RemainingTip" aria-label="@RemainingTip">
+                            <span aria-hidden="true">⇩</span>
+                        </th>
+                        <th scope="col" class="metric" title="@FreeSpaceTip" aria-label="@FreeSpaceTip">
+                            <span aria-hidden="true">🖴︎</span>
+                        </th>
+                        <th>Last check (local time)</th>
+                        <th>Actions</th>
+                    </tr>
                 </thead>
                 <tbody>
                     @foreach (var instance in _status.Instances)
@@ -65,6 +81,9 @@ else
                                 <div>↓ @Speed(instance.DownloadSpeed)</div>
                                 <div>↑ @Speed(instance.UploadSpeed)</div>
                             </td>
+                            <td class="metric" title="@CompletedTip">@(instance.CompletedCount?.ToString("N0") ?? "—")</td>
+                            <td class="metric" title="@RemainingTip">@Gigabytes(instance.RemainingBytes)</td>
+                            <td class="metric" title="@FreeSpaceTip">@Gigabytes(instance.FreeSpaceBytes)</td>
                             <td>@(instance.LastCheck?.LocalDateTime.ToString("g") ?? "—")</td>
                             <td>
                                 <div class="torrent-actions">
@@ -104,10 +123,20 @@ else
     private string? _actionError;
     private string? _error;
 
+    private const string CompletedTip = "Completed torrents, including those still seeding";
+    private const string RemainingTip = "Total left to download across all torrents, including paused downloads";
+    private const string FreeSpaceTip = "Free space on the qBittorrent server’s default download drive";
     private const string SkipTip = "Run file skipping once using this instance’s saved filters";
     private const string RemoveTip = "Remove all completed torrents from qBittorrent and keep files on disk";
     private readonly HashSet<Guid> _pending = [];
     private readonly Dictionary<Guid, TorrentActionResult> _results = [];
+
+    private static string Gigabytes(long? bytes) => bytes switch
+    {
+        null => "—",
+        > 0 and < 10_000_000 => "<0.01 GB",
+        _ => $"{bytes.Value / 1_000_000_000d:N2} GB"
+    };
 
     private static string Speed(long? bytesPerSecond)
     {

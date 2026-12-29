@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using QbitGovernor.Service;
 using QbitGovernor.Shared.Hubs;
 using QbitGovernor.Shared.Models;
 using Xunit;
@@ -43,13 +45,21 @@ public sealed class GovernorTests : IAsyncLifetime
                 return Results.Unauthorized();
             return Results.Json(new[]
             {
-                new { hash = "active", progress = 0.1 },
-                new { hash = "complete", progress = 1.0 },
-                new { hash = "seed", progress = 1.0 }
+                new { hash = "active", progress = 0.1, amount_left = 3_000_000_000L },
+                new { hash = "paused", progress = 0.5, amount_left = 2_500_000_000L },
+                new { hash = "complete", progress = 1.0, amount_left = 0L },
+                new { hash = "seed", progress = 1.0, amount_left = 0L }
             });
         });
+        _qb.MapGet("/api/v2/sync/maindata", (int rid) => rid switch
+        {
+            0 => Results.Json(new { rid = 1, full_update = true, server_state = new { free_space_on_disk = 750_000_000_000L } }),
+            1 => Results.Json(new { rid = 2, full_update = false }),
+            2 => Results.Json(new { rid = 3, server_state = new { free_space_on_disk = 0L } }),
+            _ => Results.Json(new { rid = 4, full_update = true })
+        });
         _qb.MapGet("/api/v2/transfer/info", () => new { dl_info_speed = 1000, up_info_speed = 2000 });
-        _qb.MapGet("/api/v2/torrents/files", () => new[]
+        _qb.MapGet("/api/v2/torrents/files", (string hash) => hash == "paused" ? [] : new[]
         {
             new { index = 0, name = "folder/notes.TXT", size = 2000000, priority = 1 },
             new { index = 1, name = "notes.txt.mp4", size = 2000000, priority = 1 },
@@ -108,6 +118,16 @@ public sealed class GovernorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FreeSpaceTracksIncrementalUpdatesAndClearsOnFullRefresh()
+    {
+        using var api = new QbitService(Endpoint, NullLogger.Instance, Key);
+        Assert.Equal(750_000_000_000L, await api.GetFreeSpaceAsync(default));
+        Assert.Equal(750_000_000_000L, await api.GetFreeSpaceAsync(default));
+        Assert.Equal(0L, await api.GetFreeSpaceAsync(default));
+        Assert.Null(await api.GetFreeSpaceAsync(default));
+    }
+
+    [Fact]
     public async Task ManualActionsUseSavedFiltersAndKeepDownloadedFiles()
     {
         var instance = new SettingsDto
@@ -131,6 +151,9 @@ public sealed class GovernorTests : IAsyncLifetime
         } while (row.State != ConnectionState.Connected);
         Assert.Equal(1000, row.DownloadSpeed);
         Assert.Equal(2000, row.UploadSpeed);
+        Assert.Equal(2, row.CompletedCount);
+        Assert.Equal(5_500_000_000L, row.RemainingBytes);
+        Assert.Equal(750_000_000_000L, row.FreeSpaceBytes);
         Assert.Empty(_priorities);
 
         var skip = await _hub.InvokeAsync<TorrentActionResult>(
@@ -144,7 +167,11 @@ public sealed class GovernorTests : IAsyncLifetime
         Assert.Equal(("complete|seed", "false"), Assert.Single(_removals));
 
         var stopped = await _hub.InvokeAsync<GovernorStatus>(Server.SetMonitoring, false);
-        Assert.Equal(ConnectionState.Stopped, Assert.Single(stopped.Instances).State);
+        var stoppedRow = Assert.Single(stopped.Instances);
+        Assert.Equal(ConnectionState.Stopped, stoppedRow.State);
+        Assert.Null(stoppedRow.CompletedCount);
+        Assert.Null(stoppedRow.RemainingBytes);
+        Assert.Null(stoppedRow.FreeSpaceBytes);
         var blocked = await _hub.InvokeAsync<TorrentActionResult>(
             Server.RunTorrentAction, row.Id, row.Endpoint, TorrentAction.RemoveCompleted);
         Assert.False(blocked.Success);

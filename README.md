@@ -100,7 +100,9 @@ Each instance has its own rules. A match sets the file priority to **Do Not Down
 
 Enter one extension or text pattern per line. Matching ignores case. Any matching rule is enough. **Automatically skip matching files** checks incomplete torrents and new downloads. Review the default rules before enabling it. Disabling a rule leaves existing file priorities in place.
 
-On **Status**, hover over the action icons for details.
+**Status** shows completed torrents (including seeding), remaining download size across all torrents, and free space on the qBittorrent server’s default download drive. Sizes use decimal GB. A dash means the value is unavailable.
+
+Hover over the column headers and action icons for details.
 
 - **Skip files once** checks all incomplete torrents on that client, including previously scanned ones. It also works when automatic filtering is off.
 - **Remove completed torrents** asks for confirmation, then removes completed entries, including seeding torrents, from that client. Downloaded files remain on disk.
