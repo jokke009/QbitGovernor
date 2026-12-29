@@ -1,151 +1,208 @@
 @page "/"
 @implements IDisposable
 @inject GovernorHubClient Hub
+@inject IJSRuntime JS
 
-<PageTitle>Settings</PageTitle>
+<PageTitle>Settings · QbitGovernor</PageTitle>
 
-<h1>Settings</h1>
-
-<p class="state">
-    Hub: <strong>@_state</strong>
-    @if (_savedAt is not null)
-    {
-        <span class="ok">— saved at @_savedAt.Value.LocalDateTime.ToString("HH:mm:ss")</span>
-    }
-    @if (_externalUpdate)
-    {
-        <span class="info">— updated by another client</span>
-    }
-</p>
-
-@if (_model is null)
+<h1>qBittorrent instances</h1>
+<p class="state">Governor connection · @Hub.State <span class="ok">@_status</span></p>
+@if (_error != null)
 {
-    <p><em>Loading current configuration…</em></p>
+    <p class="error" role="alert">@_error</p>
 }
-else
+@if (_loaded)
 {
-    <EditForm Model="_model" OnValidSubmit="OnSave">
-        <DataAnnotationsValidator />
-
-        <div class="field">
-            <label>Title</label>
-            <InputText @bind-Value="_model.Title" />
-        </div>
-
-        <div class="field">
-            <label>qBittorrent endpoint (e.g. http://192.168.1.10:8080)</label>
-            <InputText @bind-Value="_model.ServerBaseEndPoint" />
-            <ValidationMessage For="@(() => _model.ServerBaseEndPoint)" />
-        </div>
-
-        <div class="field">
-            <label>Username</label>
-            <InputText @bind-Value="_model.Username" />
-            <ValidationMessage For="@(() => _model.Username)" />
-        </div>
-
-        <div class="field">
-            <label>Password</label>
-            <InputText type="password" @bind-Value="_model.Password" />
-            <ValidationMessage For="@(() => _model.Password)" />
-        </div>
-
-        <div class="field">
-            <label>Min file size filter (MB)</label>
-            <InputNumber @bind-Value="_model.MinFileSizeFilter" />
-            <ValidationMessage For="@(() => _model.MinFileSizeFilter)" />
-        </div>
-
-        <div class="field">
-            <label>Extension filters (one per line)</label>
-            <textarea rows="8" @bind="_extFiltersText"></textarea>
-            <small>Files whose name contains any of these substrings will be skipped (priority = Do Not Download).</small>
-        </div>
-
-        <button type="submit" disabled="@_saving">@(_saving ? "Saving…" : "Save")</button>
-        @if (_error is not null)
+    <fieldset disabled="@_saving">
+        @foreach (var entry in _entries)
         {
-            <p class="error">@_error</p>
+            var instance = entry.Instance;
+            <details open @key="instance.Id">
+                <summary>@instance.Title <span>@entry.Host:@entry.Port · @(instance.Enabled ? "Enabled" : "Disabled")</span></summary>
+                <div class="instance-grid" @oninput="() => entry.Result = null">
+                    <label class="field">Name<input type="text" @bind="instance.Title" /></label>
+                    <label class="field">Protocol
+                        <select @bind="entry.Scheme"><option>http</option><option>https</option></select>
+                    </label>
+                    <label class="field">IP address or hostname<input type="text" @bind="entry.Host" /></label>
+                    <label class="field">Port<input type="number" min="1" max="65535" @bind="entry.Port" /></label>
+                    <label class="field">Authentication
+                        <select @bind="entry.Authentication" @bind:after="() => entry.Result = null">
+                            <option value="password">Username and password</option>
+                            <option value="key">API key</option>
+                        </select>
+                    </label>
+                    @if (instance.UseApiKey)
+                    {
+                        <div class="field">
+                            <label for="@($"key-{instance.Id}")">API key</label>
+                            <div class="key-input">
+                                <input id="@($"key-{instance.Id}")" type="password" autocomplete="off"
+                                       @bind="instance.ApiKey" placeholder="@(instance.HasApiKey ? "Saved · leave blank to keep" : "qbt_…")" />
+                                <button disabled="@entry.Pasting" @onclick="() => PasteKey(entry)">Paste from clipboard</button>
+                            </div>
+                            <small>qBittorrent 5.2.0 or later · Preferences → Web UI → API Key</small>
+                        </div>
+                    }
+                    else
+                    {
+                        <label class="field">Username<input type="text" autocomplete="username" @bind="instance.Username" /></label>
+                        <label class="field">Password
+                            <input type="password" autocomplete="new-password" @bind="instance.Password"
+                                   placeholder="@(instance.HasPassword ? "Saved · leave blank to keep" : "Enter password")" />
+                        </label>
+                    }
+                </div>
+                <div class="connection-test">
+                    <button @onclick="() => TestConnection(entry)" disabled="@(entry.Testing || !Connected)">
+                        @(entry.Testing ? "Testing…" : "Test connection")
+                    </button>
+                    <span role="status" class="@(entry.Result?.Success == true ? "ok" : "error")">@entry.Result?.Message</span>
+                </div>
+                <label><input type="checkbox" @bind="instance.Enabled" /> Enable connection</label>
+                <div class="rules">
+                    <label><input type="checkbox" @bind="instance.FilterFiles" /> Automatically skip matching files</label>
+                    <p class="state">Applies to existing and new incomplete torrents. Matches get Do Not Download priority.</p>
+                    <div class="instance-grid">
+                        <label class="field">Extensions or filename text, one per line
+                            <textarea rows="4" @bind="entry.Filters" placeholder=".txt"></textarea>
+                            <small>Use a leading dot for extensions. Matching ignores case.</small>
+                        </label>
+                        <label class="field">Minimum file size (MB)
+                            <input type="number" min="0" @bind="instance.MinFileSizeFilter" />
+                            <small>Skip smaller files too. Zero disables the size rule.</small>
+                        </label>
+                    </div>
+                </div>
+                <button class="link" @onclick="() => _entries.Remove(entry)">Remove instance</button>
+            </details>
         }
-    </EditForm>
+        <button @onclick="Save" disabled="@(!Connected)">Save settings</button>
+        <button class="link" @onclick="Add">+ Add instance</button>
+    </fieldset>
 }
 
 @code {
-    private SettingsDto? _model;
-    private string _extFiltersText = string.Empty;
-    private string _state = "connecting";
-    private DateTimeOffset? _savedAt;
-    private bool _externalUpdate;
+    private List<Entry> _entries = [];
+    private bool Connected => Hub.State == Microsoft.AspNetCore.SignalR.Client.HubConnectionState.Connected;
     private bool _saving;
+    private bool _loaded;
     private string? _error;
+    private string? _status;
 
     protected override async Task OnInitializedAsync()
     {
-        Hub.SettingsUpdated += OnSettingsUpdated;
-        Hub.SettingsSaved += OnSettingsSaved;
-        Hub.ConnectionStateChanged += OnConnectionStateChanged;
-
+        Hub.SettingsUpdated += Updated;
+        Hub.ConnectionStateChanged += StateChanged;
         try
         {
             await Hub.EnsureStartedAsync();
-            _state = Hub.State.ToString();
-            var current = await Hub.GetSettingsAsync();
-            ApplyIncoming(current, fromExternal: false);
+            Load(await Hub.GetSettingsAsync());
         }
         catch (Exception ex)
         {
-            _error = $"Could not load settings: {ex.Message}";
+            _error = ex.Message;
         }
     }
 
-    private void OnConnectionStateChanged(Microsoft.AspNetCore.SignalR.Client.HubConnectionState s)
-    {
-        _state = s.ToString();
+    private void StateChanged(Microsoft.AspNetCore.SignalR.Client.HubConnectionState state) =>
         InvokeAsync(StateHasChanged);
-    }
 
-    private void OnSettingsUpdated(SettingsDto dto)
+    private void Updated(GovernorSettings settings) => InvokeAsync(() =>
     {
-        // Broadcast to every connected client. If we authored the change we'll
-        // also get SettingsSaved separately; suppress the "external" flag in that case.
-        if (_saving) return;
-        ApplyIncoming(dto, fromExternal: true);
-        InvokeAsync(StateHasChanged);
-    }
-
-    private void OnSettingsSaved(SettingsDto dto)
-    {
-        _savedAt = DateTimeOffset.UtcNow;
-        _externalUpdate = false;
-        InvokeAsync(StateHasChanged);
-    }
-
-    private void ApplyIncoming(SettingsDto dto, bool fromExternal)
-    {
-        _model = new SettingsDto
+        if (!_saving)
         {
-            Title = dto.Title,
-            ServerBaseEndPoint = dto.ServerBaseEndPoint,
-            Username = dto.Username,
-            Password = dto.Password,
-            MinFileSizeFilter = dto.MinFileSizeFilter,
-            ExtFilters = dto.ExtFilters?.ToList() ?? new List<string>()
-        };
-        _extFiltersText = string.Join('\n', _model.ExtFilters);
-        _externalUpdate = fromExternal;
+            Load(settings);
+            _status = "Updated in another tab";
+            StateHasChanged();
+        }
+    });
+
+    private void Load(GovernorSettings settings)
+    {
+        _entries = settings.Instances.Select(item => new Entry(item)).ToList();
+        _loaded = true;
     }
 
-    private async Task OnSave()
+    private void Add() => _entries.Add(new Entry(new SettingsDto { Title = "New instance" }));
+
+    private async Task PasteKey(Entry entry)
     {
-        if (_model is null) return;
-        _saving = true;
-        _error = null;
+        entry.Pasting = true;
+        entry.Result = null;
         try
         {
-            _model.ExtFilters = _extFiltersText
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            await Hub.SaveSettingsAsync(_model);
+            var key = (await JS.InvokeAsync<string>("navigator.clipboard.readText")).Trim();
+            if (!SettingsDto.ValidApiKey(key))
+            {
+                entry.Result = new(false, "Clipboard does not contain a qBittorrent API key.");
+                return;
+            }
+            entry.Instance.ApiKey = key;
+            entry.Result = new(true, "API key pasted. Test the connection or save settings.");
+        }
+        catch (JSException)
+        {
+            entry.Result = new(false, "Clipboard access unavailable. Paste into the API key field manually.");
+        }
+        finally
+        {
+            entry.Pasting = false;
+        }
+    }
+
+    private async Task TestConnection(Entry entry)
+    {
+        entry.Testing = true;
+        entry.Result = null;
+        try
+        {
+            var request = entry.Connection();
+            var result = await Hub.TestConnectionAsync(request);
+            if (request == entry.Connection()) entry.Result = result;
+        }
+        catch (ArgumentException ex)
+        {
+            entry.Result = new(false, ex.Message);
+        }
+        catch (Exception)
+        {
+            entry.Result = new(false, "Could not complete the test. Check the Governor connection.");
+        }
+        finally
+        {
+            entry.Testing = false;
+        }
+    }
+
+    private async Task Save()
+    {
+        _saving = true;
+        _error = _status = null;
+        try
+        {
+            var settings = new GovernorSettings();
+            foreach (var entry in _entries)
+            {
+                var item = entry.Instance;
+                if (string.IsNullOrWhiteSpace(item.Title) || item.MinFileSizeFilter < 0)
+                    throw new ArgumentException("Check each instance name and minimum size.");
+
+                item.ServerBaseEndPoint = entry.Connection().Endpoint;
+                item.ExtFilters = entry.Filters.Split('\n',
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+                item.ApiKey = item.ApiKey.Trim();
+                if (item.UseApiKey && (item.ApiKey.Length > 0 ? !SettingsDto.ValidApiKey(item.ApiKey) :
+                    item.Enabled && !item.HasApiKey))
+                    throw new ArgumentException("Enter a valid qBittorrent API key.");
+                if (!item.UseApiKey && item.Enabled && (string.IsNullOrWhiteSpace(item.Username) ||
+                    (!item.HasPassword && string.IsNullOrEmpty(item.Password))))
+                    throw new ArgumentException("Enter a username and password for each enabled instance.");
+                settings.Instances.Add(item);
+            }
+
+            Load(await Hub.SaveSettingsAsync(settings));
+            _status = "Saved";
         }
         catch (Exception ex)
         {
@@ -159,8 +216,50 @@ else
 
     public void Dispose()
     {
-        Hub.SettingsUpdated -= OnSettingsUpdated;
-        Hub.SettingsSaved -= OnSettingsSaved;
-        Hub.ConnectionStateChanged -= OnConnectionStateChanged;
+        Hub.SettingsUpdated -= Updated;
+        Hub.ConnectionStateChanged -= StateChanged;
+    }
+
+    private sealed class Entry
+    {
+        public SettingsDto Instance { get; }
+        public bool Testing { get; set; }
+        public bool Pasting { get; set; }
+        public string Authentication
+        {
+            get => Instance.UseApiKey ? "key" : "password";
+            set => Instance.UseApiKey = value == "key";
+        }
+        public ConnectionTestResult? Result { get; set; }
+
+        public ConnectionTestRequest Connection()
+        {
+            if (Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(Host) ||
+                Uri.CheckHostName(Host.Trim()) == UriHostNameType.Unknown)
+                throw new ArgumentException("Enter a valid IP address or hostname and port.");
+
+            var endpoint = new UriBuilder(Scheme, Host.Trim(), Port, Path).Uri;
+            var address = endpoint == new Uri(Instance.ServerBaseEndPoint)
+                ? Instance.ServerBaseEndPoint : endpoint.AbsoluteUri;
+            return Instance.UseApiKey
+                ? new(Instance.Id, address, "", "", true, Instance.ApiKey.Trim())
+                : new(Instance.Id, address, Instance.Username, Instance.Password, false, "");
+        }
+        public string Scheme { get; set; }
+        public string Host { get; set; }
+        public int Port { get; set; }
+        public string Path { get; }
+        public string Filters { get; set; }
+
+        public Entry(SettingsDto instance)
+        {
+            Instance = instance;
+            var uri = new Uri(instance.ServerBaseEndPoint);
+            Scheme = uri.Scheme;
+            Host = uri.Host;
+            Port = uri.Port;
+            Path = uri.AbsolutePath;
+            Filters = string.Join('\n', instance.ExtFilters);
+        }
     }
 }

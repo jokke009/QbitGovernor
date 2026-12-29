@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=QbitGovernor
+Comment=Monitor qBittorrent and manage file priorities
+Exec=QbitGovernor
+Icon=qbitgovernor
+Terminal=true
+Categories=Network;FileTransfer;

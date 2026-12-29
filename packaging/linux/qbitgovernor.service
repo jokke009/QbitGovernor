@@ -1,0 +1,17 @@
+[Unit]
+Description=QbitGovernor for qBittorrent
+After=network.target
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/lib/qbitgovernor
+ExecStart=%h/.local/lib/qbitgovernor/QbitGovernor.Service
+Environment=QBITGOVERNOR_DATA_DIR=%h/.local/share/qbitgovernor
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

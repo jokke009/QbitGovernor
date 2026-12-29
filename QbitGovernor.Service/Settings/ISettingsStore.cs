@@ -9,9 +9,9 @@ namespace QbitGovernor.Service.Settings;
 /// </summary>
 public interface ISettingsStore
 {
-    SettingsDto Current { get; }
+    GovernorSettings Current { get; }
 
-    Task<SettingsDto> UpdateAsync(SettingsDto next, CancellationToken cancellationToken = default);
+    Task<GovernorSettings> UpdateAsync(GovernorSettings next, CancellationToken cancellationToken = default);
 
-    event EventHandler<SettingsDto>? Changed;
+    event EventHandler<GovernorSettings>? Changed;
 }

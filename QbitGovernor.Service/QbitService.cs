@@ -1,39 +1,40 @@
 ﻿using System.Net.Http.Json;
 using QbitApi.Library;
 using QbitApi.Library.Queries;
-using QbitGovernor.Service.Settings;
+using QbitGovernor.Shared.Models;
+
 
 namespace QbitGovernor.Service
 {
-    public class QbitService
+    public sealed class QbitService : IDisposable
     {
         private readonly HttpClient _client;
-        private readonly ISettingsStore _settings;
-        private readonly ILogger<QbitService> _logger;
+        private readonly ILogger _logger;
 
-        public QbitService(HttpClient client, ISettingsStore settings, ILogger<QbitService> logger)
+        public QbitService(string endpoint, ILogger logger, string? apiKey = null)
         {
-            _client = client;
-            _settings = settings;
             _logger = logger;
-        }
-
-        private Uri BuildUri(string path, string? query = null)
-        {
-            var endpoint = _settings.Current.ServerBaseEndPoint;
-            var baseUri = new Uri(endpoint, UriKind.Absolute);
-            var builder = new UriBuilder(baseUri)
+            _client = new HttpClient(new SocketsHttpHandler
             {
-                Path = path
+                UseCookies = apiKey == null,
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            })
+            {
+                BaseAddress = new Uri(endpoint.TrimEnd('/') + "/"),
+                Timeout = TimeSpan.FromSeconds(15)
             };
-            if (!string.IsNullOrEmpty(query))
-            {
-                builder.Query = query;
-            }
-            return builder.Uri;
+            _client.DefaultRequestHeaders.UserAgent.ParseAdd("QbitGovernor");
+            if (apiKey != null)
+                _client.DefaultRequestHeaders.Authorization = new("Bearer", apiKey);
         }
 
-        public async Task<bool> Login(string username, string password)
+        public void Dispose() => _client.Dispose();
+
+        private Uri BuildUri(string path, string? query = null) =>
+            new UriBuilder(new Uri(_client.BaseAddress!, path)) { Query = query }.Uri;
+
+        public async Task<ConnectionTestResult> Login(string username, string password, CancellationToken token = default)
         {
             try
             {
@@ -42,35 +43,37 @@ namespace QbitGovernor.Service
                     new("username", username),
                     new("password", password)
                 };
-                var content = new FormUrlEncodedContent(formData);
+                using var content = new FormUrlEncodedContent(formData);
 
-                var response = await _client.PostAsync(BuildUri("api/v2/auth/login"), content);
+                using var response = await _client.PostAsync(BuildUri("api/v2/auth/login"), content, token);
 
-                if (!response.IsSuccessStatusCode) return false;
+                if (!response.IsSuccessStatusCode)
+                    return new(false, $"Login returned HTTP {(int)response.StatusCode}. Check the Web UI address and access settings.");
 
                 // qBittorrent returns "Ok." on success and "Fails." on bad credentials,
                 // even with a 200 status, so inspect the body too. The SID cookie is
                 // stored automatically by the handler's CookieContainer (UseCookies=true).
-                var body = await response.Content.ReadAsStringAsync();
-                if (!string.IsNullOrEmpty(body) && body.StartsWith("Fails", StringComparison.OrdinalIgnoreCase))
+                var body = await response.Content.ReadAsStringAsync(token);
+                return body.Trim() switch
                 {
-                    return false;
-                }
-
-                return true;
+                    "Ok." => new(true, "Logged in."),
+                    "Fails." => new(false, "Login rejected. Check the username and password."),
+                    _ => new(false, "Unexpected login response. Check the qBittorrent Web UI address.")
+                };
             }
             catch (Exception ex)
             {
+                token.ThrowIfCancellationRequested();
                 _logger.LogWarning(ex, "Login request to qBittorrent failed.");
-                return false;
+                return new(false, "Cannot reach qBittorrent. Check the address, port and protocol.");
             }
         }
 
-        public async Task<string> Logout()
+        public async Task<string> Logout(CancellationToken token = default)
         {
             try
             {
-                var response = await _client.PostAsync(BuildUri("api/v2/auth/logout"), null);
+                using var response = await _client.PostAsync(BuildUri("api/v2/auth/logout"), null, token);
                 return response.IsSuccessStatusCode ? "success" : "failed";
             }
             catch (Exception ex)
@@ -80,25 +83,31 @@ namespace QbitGovernor.Service
             }
         }
 
-        public async Task<GlobalTransferInfo?> GetGlobalTransferInfo()
+        public async Task<GlobalTransferInfo?> GetGlobalTransferInfo(CancellationToken token = default)
         {
             try
             {
-                return await _client.GetFromJsonAsync<GlobalTransferInfo>(BuildUri("api/v2/transfer/info"));
+                return await _client.GetFromJsonAsync<GlobalTransferInfo>(BuildUri("api/v2/transfer/info"), token);
             }
             catch (Exception ex)
             {
+                token.ThrowIfCancellationRequested();
                 _logger.LogWarning(ex, "GetGlobalTransferInfo failed.");
                 return null;
             }
         }
 
-        public async Task<List<TorrentInfo?>?> GetTorrentList(TorrentListQuery? input = null)
+        public async Task<List<TorrentInfo?>?> GetTorrentList(TorrentListQuery? input = null, CancellationToken token = default)
         {
             try
             {
                 var uri = BuildUri("api/v2/torrents/info", input?.ToString());
-                return await _client.GetFromJsonAsync<List<TorrentInfo?>>(uri);
+                return await _client.GetFromJsonAsync<List<TorrentInfo?>>(uri, token);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.Unauthorized
+                or System.Net.HttpStatusCode.Forbidden && _client.DefaultRequestHeaders.Authorization != null)
+            {
+                throw new UnauthorizedAccessException("API key rejected. Check the key and qBittorrent version.", ex);
             }
             catch (Exception ex)
             {
@@ -107,12 +116,12 @@ namespace QbitGovernor.Service
             }
         }
 
-        public async Task<List<TorrentFile?>?> GetTorrentContents(TorrentContentsQuery input)
+        public async Task<List<TorrentFile?>?> GetTorrentContents(TorrentContentsQuery input, CancellationToken token = default)
         {
             try
             {
                 var uri = BuildUri("api/v2/torrents/files", input.ToString());
-                return await _client.GetFromJsonAsync<List<TorrentFile?>>(uri);
+                return await _client.GetFromJsonAsync<List<TorrentFile?>>(uri, token);
             }
             catch (Exception ex)
             {
@@ -121,7 +130,7 @@ namespace QbitGovernor.Service
             }
         }
 
-        public async Task<string> SetFilePriority(string hash, int index, int priority)
+        public async Task<string> SetFilePriority(string hash, int index, int priority, CancellationToken token = default)
         {
             try
             {
@@ -131,9 +140,9 @@ namespace QbitGovernor.Service
                     new("id", index.ToString()),
                     new("priority", priority.ToString())
                 };
-                var content = new FormUrlEncodedContent(formData);
+                using var content = new FormUrlEncodedContent(formData);
 
-                var response = await _client.PostAsync(BuildUri("api/v2/torrents/filePrio"), content);
+                using var response = await _client.PostAsync(BuildUri("api/v2/torrents/filePrio"), content, token);
                 return response.IsSuccessStatusCode ? "success" : "failed";
             }
             catch (Exception ex)
@@ -143,7 +152,7 @@ namespace QbitGovernor.Service
             }
         }
 
-        public async Task<string> SetMultipleFilePriorities(string hash, List<int> indexes, int priority)
+        public async Task<string> SetMultipleFilePriorities(string hash, List<int> indexes, int priority, CancellationToken token = default)
         {
             try
             {
@@ -153,9 +162,9 @@ namespace QbitGovernor.Service
                     new("id", string.Join('|', indexes)),
                     new("priority", priority.ToString())
                 };
-                var content = new FormUrlEncodedContent(formData);
+                using var content = new FormUrlEncodedContent(formData);
 
-                var response = await _client.PostAsync(BuildUri("api/v2/torrents/filePrio"), content);
+                using var response = await _client.PostAsync(BuildUri("api/v2/torrents/filePrio"), content, token);
                 return response.IsSuccessStatusCode ? "success" : "failed";
             }
             catch (Exception ex)
@@ -165,7 +174,7 @@ namespace QbitGovernor.Service
             }
         }
 
-        public async Task<string> DeleteTorrents(List<string> hashes, bool deleteFiles = false)
+        public async Task<string> DeleteTorrents(List<string> hashes, bool deleteFiles = false, CancellationToken token = default)
         {
             try
             {
@@ -174,9 +183,9 @@ namespace QbitGovernor.Service
                     new("hashes", string.Join('|', hashes)),
                     new("deleteFiles", deleteFiles ? "true" : "false")
                 };
-                var content = new FormUrlEncodedContent(formData);
+                using var content = new FormUrlEncodedContent(formData);
 
-                var response = await _client.PostAsync(BuildUri("api/v2/torrents/delete"), content);
+                using var response = await _client.PostAsync(BuildUri("api/v2/torrents/delete"), content, token);
                 return response.IsSuccessStatusCode ? "success" : "failed";
             }
             catch (Exception ex)

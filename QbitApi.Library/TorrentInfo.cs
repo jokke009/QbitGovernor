@@ -29,7 +29,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("category")]
         [Description("Category of the torrent")]
-        public string Category { get; set; }
+        public string Category { get; set; } = string.Empty;
 
         [JsonPropertyName("completed")]
         [Description("Amount of transfer data completed (bytes)")]
@@ -41,7 +41,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("content_path")]
         [Description("Absolute path of torrent content (root path for multifile torrents, absolute file path for singlefile torrents)")]
-        public string ContentPath { get; set; }
+        public string ContentPath { get; set; } = string.Empty;
 
         [JsonPropertyName("dl_limit")]
         [Description("Torrent download speed limit (bytes/s). -1 if unlimited.")]
@@ -49,7 +49,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("dlspeed")]
         [Description("Torrent download speed (bytes/s)")]
-        public int DownloadSpeed { get; set; }
+        public long DownloadSpeed { get; set; }
 
         [JsonPropertyName("downloaded")]
         [Description("Amount of data downloaded")]
@@ -61,7 +61,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("eta")]
         [Description("Torrent ETA (seconds)")]
-        public int ETA { get; set; }
+        public long ETA { get; set; }
 
         [JsonPropertyName("f_l_piece_prio")]
         [Description("True if first last piece are prioritized")]
@@ -73,7 +73,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("hash")]
         [Description("Torrent hash")]
-        public string Hash { get; set; }
+        public string Hash { get; set; } = string.Empty;
 
         [JsonPropertyName("last_activity")]
         [Description("Last time (Unix Epoch) when a chunk was downloaded/uploaded")]
@@ -81,7 +81,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("magnet_uri")]
         [Description("Magnet URI corresponding to this torrent")]
-        public string MagnetUri { get; set; }
+        public string MagnetUri { get; set; } = string.Empty;
 
         [JsonPropertyName("max_ratio")]
         [Description("Maximum share ratio until torrent is stopped from seeding/uploading")]
@@ -93,7 +93,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("name")]
         [Description("Torrent name")]
-        public string Name { get; set; }
+        public string Name { get; set; } = string.Empty;
 
         [JsonPropertyName("num_complete")]
         [Description("Number of seeds in the swarm")]
@@ -129,7 +129,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("save_path")]
         [Description("Path where this torrent's data is stored")]
-        public string SavePath { get; set; }
+        public string SavePath { get; set; } = string.Empty;
 
         [JsonPropertyName("seeding_time")]
         [Description("Torrent elapsed time while complete (seconds)")]
@@ -161,7 +161,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("tags")]
         [Description("Comma-concatenated tag list of the torrent")]
-        public string Tags { get; set; }
+        public string Tags { get; set; } = string.Empty;
 
         [JsonPropertyName("time_active")]
         [Description("Total active time (seconds)")]
@@ -173,7 +173,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("tracker")]
         [Description("The first tracker with working status. Returns empty string if no tracker is working.")]
-        public string Tracker { get; set; }
+        public string Tracker { get; set; } = string.Empty;
 
         [JsonPropertyName("up_limit")]
         [Description("Torrent upload speed limit (bytes/s). -1 if unlimited.")]
@@ -189,7 +189,7 @@ namespace QbitApi.Library
 
         [JsonPropertyName("upspeed")]
         [Description("Torrent upload speed (bytes/s)")]
-        public int UploadSpeed { get; set; }
+        public long UploadSpeed { get; set; }
 
         // Additional properties...
 
@@ -271,7 +271,10 @@ namespace QbitApi.Library
 
             [EnumMember(Value = "unknown")]
             [Description("Unknown status")]
-            Unknown
+            Unknown,
+            StoppedUP,
+            StoppedDL,
+            ForcedMetaDL
         }
     }
 }
