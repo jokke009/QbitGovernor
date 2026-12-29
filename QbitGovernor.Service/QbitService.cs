@@ -1,4 +1,5 @@
 ﻿using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 using QbitApi.Library;
 using QbitApi.Library.Queries;
 using QbitGovernor.Shared.Models;
@@ -10,6 +11,16 @@ namespace QbitGovernor.Service
     {
         private readonly HttpClient _client;
         private readonly ILogger _logger;
+        private int _syncRevision;
+        private long? _freeSpaceBytes;
+
+        private sealed record MainData(
+            int Rid,
+            [property: JsonPropertyName("full_update")] bool FullUpdate,
+            [property: JsonPropertyName("server_state")] ServerState? ServerState);
+
+        private sealed record ServerState(
+            [property: JsonPropertyName("free_space_on_disk")] long? FreeSpaceBytes);
 
         public QbitService(string endpoint, ILogger logger, string? apiKey = null)
         {
@@ -81,6 +92,32 @@ namespace QbitGovernor.Service
                 _logger.LogWarning(ex, "Logout request to qBittorrent failed.");
                 return "failed";
             }
+        }
+
+        public async Task<long?> GetFreeSpaceAsync(CancellationToken token)
+        {
+            try
+            {
+                var uri = BuildUri("api/v2/sync/maindata", $"rid={_syncRevision}");
+                var update = await _client.GetFromJsonAsync<MainData>(uri, token);
+                if (update != null)
+                {
+                    // Partial responses omit unchanged values. A full update replaces the snapshot.
+                    _syncRevision = update.Rid;
+                    var bytes = update.ServerState?.FreeSpaceBytes;
+                    if (update.FullUpdate || bytes.HasValue)
+                        _freeSpaceBytes = bytes >= 0 ? bytes : null;
+                    return _freeSpaceBytes;
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Could not read qBittorrent free space.");
+            }
+
+            _syncRevision = 0;
+            _freeSpaceBytes = null;
+            return null;
         }
 
         public async Task<GlobalTransferInfo?> GetGlobalTransferInfo(CancellationToken token = default)

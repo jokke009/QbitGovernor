@@ -363,3 +363,14 @@ input[type=checkbox] { accent-color: var(--accent); }
 .torrent-actions button:disabled { opacity: .5; cursor: not-allowed; }
 .action-result { font-size: .8rem; max-width: 13rem; }
 .action-result:not(:empty) { margin-top: .4rem; }
+
+.status-table .metric {
+    text-align: center;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.status-table th.metric {
+    font: 1.15rem/1 "Noto Sans Symbols 2", "Segoe UI Symbol", sans-serif;
+    cursor: help;
+}
