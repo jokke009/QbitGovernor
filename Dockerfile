@@ -6,7 +6,7 @@ COPY QbitGovernor.Client/ QbitGovernor.Client/
 COPY QbitGovernor.Service/ QbitGovernor.Service/
 RUN dotnet publish QbitGovernor.Service -c Release -o /publish -p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0
+FROM mcr.microsoft.com/dotnet/aspnet:11.0
 LABEL org.opencontainers.image.source="https://github.com/jokke009/QbitGovernor"
 WORKDIR /app
 COPY --from=build /publish/ ./
